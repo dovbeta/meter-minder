@@ -15,6 +15,6 @@ RUN useradd --system --uid 10001 app && mkdir -p /data && chown app /data
 USER app
 VOLUME /data
 EXPOSE 8765
-HEALTHCHECK --interval=60s --timeout=5s \
+HEALTHCHECK --interval=60s --timeout=5s --start-period=30s \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=4)"
 CMD ["python", "server.py"]
