@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meter Minder</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="page">
+    <h1>Огляд</h1>
+    <span class="updated" id="updated">Завантаження…</span>
+    <span class="sp"></span>
+    <button id="refresh">Оновити</button>
+  </header>
+
+  <div id="error"></div>
+  <div class="tiles" id="tiles"></div>
+
+  <div class="sections">
+    <a class="scard" href="/inverters" id="secInv"><h3>Інвертори</h3><div class="muted">Завантаження…</div></a>
+    <a class="scard" href="/komory" id="secKom"><h3>Комори</h3><div class="muted">Завантаження…</div></a>
+    <a class="scard" href="/pidvaly" id="secPid"><h3>Підвали</h3><div class="muted">Завантаження…</div></a>
+  </div>
+
+  <section class="panel">
+    <div class="phead">
+      <h2>Споживання за місяць</h2>
+      <span class="mnav">
+        <button id="mPrev" aria-label="Попередній місяць">‹</button>
+        <span class="mlabel" id="mLabel"></span>
+        <button id="mNext" aria-label="Наступний місяць">›</button>
+      </span>
+      <select id="mDevice"><option value="">Усі пристрої Tuya (сума)</option></select>
+      <span class="sp"></span>
+      <span class="mtotal" id="mTotal"></span>
+    </div>
+    <div id="mChart" class="mchart"></div>
+    <div class="note" id="mNote"></div>
+  </section>
+
+  <section class="panel">
+    <div class="phead"><h2>Усі пристрої Tuya</h2><span class="muted" id="devCount"></span></div>
+    <div class="controls">
+      <input type="search" id="q" placeholder="Пошук за назвою або моделлю">
+      <span id="types"></span>
+      <button class="chip" id="loadOnly">Лише з навантаженням</button>
+    </div>
+    <div class="card" id="devCard">
+      <table>
+        <thead><tr id="head"></tr></thead>
+        <tbody id="body"><tr><td class="empty" colspan="9">Завантаження…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="note">Клацніть рядок, щоб побачити графік потужності за 24 год і всі параметри. «≈» — кВт·год розраховано з потужності.</div>
+  </section>
+</div>
+<script src="/app.js"></script>
+<script>
+// ---- section summaries ----
+async function loadSections() {
+  getJSON("/api/inverters").then(j => {
+    const sum = f => j.list.reduce((s, i) => s + (f(i) || 0), 0);
+    const off = j.list.filter(i => !i.online).map(i => i.station);
+    const low = j.list.filter(i => i.soc < 20).map(i => i.station);
+    $("secInv").innerHTML = `<h3>Інвертори</h3>
+      <div class="big">${kw(sum(i => i.load_w))}</div>
+      <div class="s">навантаження зараз · ${j.list.length} станції · сьогодні ${fmt(sum(i => i.today.consumed), 1)} кВт·год</div>
+      ${off.length ? `<div class="alert">⚠ немає зв’язку: ${esc(off.join(", "))}</div>` : ""}
+      ${low.length ? `<div class="alert">⚠ батарея нижче 20 %: ${esc(low.join(", "))}</div>` : ""}`;
+  }).catch(e => { $("secInv").innerHTML = `<h3>Інвертори</h3>${notReady(e, loadSections) ? loadingBox(e.message) : `<div class="alert">${esc(e.message)}</div>`}`; });
+
+  const group = (id, title, url) => getJSON(url).then(g => {
+    const cur = g.devices.reduce((s, d) => s + d.month_kwh, 0);
+    const fc = g.devices.reduce((s, d) => s + (d.forecast_kwh || 0), 0);
+    const anom = g.devices.filter(d => d.flags.length).map(d => d.name);
+    $(id).innerHTML = `<h3>${title}</h3>
+      <div class="big">${fmt(cur, 1)} <small class="muted">кВт·год</small></div>
+      <div class="s">${monLabel(g.current_month)} · прогноз ≈ ${fmt(fc, 0)} кВт·год · ${g.devices.length} лічильників</div>
+      ${anom.length ? `<div class="alert">⚠ аномалії: ${esc(anom.join(", "))}</div>` : `<div class="s ok">аномалій немає</div>`}`;
+  }).catch(e => { $(id).innerHTML = `<h3>${title}</h3><div class="alert">${esc(e.message)}</div>`; });
+  group("secKom", "Комори", "/api/group?prefix=K4&exclude=K414_&rules=spike,month");
+  group("secPid", "Підвали", "/api/group?prefix=Pidval");
+}
+
+// ---- all Tuya devices ----
+const COLS = [
+  { key: "name", label: "Назва" },
+  { key: "online", label: "Стан" },
+  { key: "switch", label: "Реле" },
+  { key: "power_w", label: "Потужність", num: true },
+  { key: "voltage_v", label: "Напруга, В", num: true },
+  { key: "current_a", label: "Струм, А", num: true },
+  { key: "today_kwh", label: "Сьогодні, кВт·год", num: true },
+  { key: "month_kwh", label: "Місяць, кВт·год", num: true },
+  { key: "energy_kwh", label: "Лічильник, кВт·год", num: true },
+];
+const state = { data: null, sort: "power_w", dir: -1, q: "", type: null, loadOnly: false, open: new Set() };
+
+function renderHead() {
+  $("head").innerHTML = COLS.map(c =>
+    `<th class="sort ${c.num ? "num" : ""}" data-k="${c.key}">${c.label}${state.sort === c.key ? ` <span class="arr">${state.dir < 0 ? "↓" : "↑"}</span>` : ""}</th>`).join("");
+}
+
+function renderTiles(ms) {
+  const online = ms.filter(m => m.online).length;
+  const power = ms.reduce((s, m) => s + (m.online && m.power_w ? m.power_w : 0), 0);
+  const loaded = ms.filter(m => m.online && m.power_w > 1).length;
+  const faults = ms.filter(m => m.faults?.length);
+  $("tiles").innerHTML = [
+    ["Пристроїв Tuya онлайн", `${online}<small> / ${ms.length}</small>`, online < ms.length ? "warnv" : "",
+      ms.filter(m => !m.online).map(m => m.name).join(", ")],
+    ["Потужність зараз", `${fmt(power / 1000, 2)}<small> кВт</small>`, "", "сума всіх, можливий подвійний облік"],
+    ["З навантаженням", `${loaded}`],
+    ["Аварії", `${faults.length}`, faults.length ? "warnv" : "", faults.map(m => `${m.name}: ${m.faults.join(", ")}`).join("; ")],
+  ].map(([k, v, c, s]) => `<div class="tile ${c || ""}"><div class="k">${k}</div><div class="v">${v}</div>${s ? `<div class="s">${esc(s)}</div>` : ""}</div>`).join("");
+}
+
+function renderTypes(ms) {
+  const types = [...new Set(ms.map(m => m.type))].sort();
+  $("types").innerHTML = [null, ...types].map(t =>
+    `<button class="chip ${state.type === t ? "on" : ""}" data-type="${esc(t ?? "")}">${esc(t ?? "Всі")}</button>`).join(" ");
+}
+
+function detail(m) {
+  const kv = (pairs) => `<div class="kv">${pairs.map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join("")}</div>`;
+  const parts = [`<div><h4>Пристрій</h4>${kv([
+    ["Тип", m.type], ["Продукт", m.product], ["Модель", m.model || "—"],
+    ["ID", m.id], ["Публічна IP", m.ip || "—"], ["Інфо в Tuya змінено", ago(m.update_time)],
+    ...(m.temperature_c != null ? [["Температура", `${fmt(m.temperature_c, 1)} °C`]] : []),
+    ...(m.humidity != null ? [["Вологість", `${m.humidity} %`]] : []),
+  ])}</div>`];
+  if (m.power_w != null) parts.unshift(`<div class="wide"><h4>Потужність за 24 год</h4><div data-chart="${esc(m.id)}" class="muted">Завантаження…</div></div>`);
+  if (m.phases) parts.push(`<div><h4>Фази</h4>${kv(Object.entries(m.phases).map(([p, x]) =>
+    [p.replace("phase_", "Фаза ").toUpperCase(), `${fmt(x.voltage, 1)} В · ${fmt(x.current, 2)} А · ${fmt(x.power)} Вт`]))}</div>`);
+  if (m.faults?.length) parts.push(`<div><h4>Аварії</h4>${kv(m.faults.map(f => ["⚠", f]))}</div>`);
+  parts.push(`<div><h4>Всі параметри</h4>${kv(Object.entries(m.raw).map(([k, x]) =>
+    [k, `${typeof x.value === "object" ? JSON.stringify(x.value) : x.value}${x.unit ? " " + x.unit : ""}`]))}</div>`);
+  return `<tr class="detail"><td colspan="${COLS.length}"><div class="dgrid">${parts.join("")}</div></td></tr>`;
+}
+
+const kwhCell = (m, v) => v == null ? "—" : m.energy_source === "calc"
+  ? `<span title="Розраховано з потужності">≈ ${fmt(v, 2)}</span>` : fmt(v, 2);
+
+const hist = {};
+async function loadChart(id) {
+  if (!hist[id] || Date.now() - hist[id].at > 60_000) {
+    try { hist[id] = { at: Date.now(), points: await getJSON(`/api/history?id=${encodeURIComponent(id)}&hours=24`) }; } catch { return; }
+  }
+  const el = document.querySelector(`[data-chart="${CSS.escape(id)}"]`);
+  if (el) { el.classList.remove("muted"); el.innerHTML = lineChart(hist[id].points); }
+}
+
+function renderBody() {
+  const ms = state.data?.meters || [];
+  const q = state.q.toLowerCase();
+  const rows = ms.filter(m =>
+    (!q || [m.name, m.product, m.model, m.id].some(s => (s || "").toLowerCase().includes(q))) &&
+    (!state.type || m.type === state.type) &&
+    (!state.loadOnly || (m.online && m.power_w > 1)));
+  const k = state.sort;
+  rows.sort((a, b) => {
+    const x = a[k], y = b[k];
+    if (x == null && y == null) return 0;
+    if (x == null) return 1;
+    if (y == null) return -1;
+    return (typeof x === "string" ? x.localeCompare(y, "uk") : x - y) * state.dir;
+  });
+  $("devCount").textContent = rows.length === ms.length ? `${ms.length}` : `${rows.length} з ${ms.length}`;
+  const maxP = Math.max(1, ...ms.map(m => m.power_w || 0));
+  $("body").innerHTML = rows.length ? rows.map(m => {
+    const sw = m.switch == null ? "" : `<span class="badge ${m.switch ? "on" : ""}">${m.switch ? "увімк." : "вимк."}</span>`;
+    const fault = m.faults?.length ? ` <span class="badge bad" title="${esc(m.faults.join(", "))}">аварія</span>` : "";
+    return `<tr class="row" data-id="${m.id}">
+      <td><div class="name">${esc(m.name)}${fault}</div><div class="sub">${esc(m.type)}</div></td>
+      <td><span class="dot ${m.online ? "on" : "off"}"></span>${m.online ? "онлайн" : "офлайн"}</td>
+      <td>${sw}</td>
+      <td class="num"><div class="pw">${kw(m.power_w)}<span class="bar"><i style="width:${Math.min(100, (m.power_w || 0) / maxP * 100)}%"></i></span></div></td>
+      <td class="num">${fmt(m.voltage_v, 1)}</td>
+      <td class="num">${fmt(m.current_a, 2)}</td>
+      <td class="num">${kwhCell(m, m.today_kwh)}</td>
+      <td class="num">${kwhCell(m, m.month_kwh)}</td>
+      <td class="num">${fmt(m.energy_kwh, 2)}</td>
+    </tr>${state.open.has(m.id) ? detail(m) : ""}`;
+  }).join("") : `<tr><td class="empty" colspan="${COLS.length}">Нічого не знайдено</td></tr>`;
+  state.open.forEach(loadChart);
+  syncCardWidth();
+}
+
+const syncCardWidth = () => document.documentElement.style.setProperty("--cardw", $("devCard").clientWidth + "px");
+window.addEventListener("resize", syncCardWidth);
+
+function render() {
+  renderHead();
+  if (!state.data) return;
+  renderTiles(state.data.meters);
+  renderTypes(state.data.meters);
+  renderBody();
+  fillDeviceSelect();
+  const db = state.data.db || {};
+  const p = state.data.poll_seconds;
+  $("updated").textContent = `Tuya Cloud · ${hm(state.data.fetched_at)} · опитування кожні ${p >= 3600 ? p / 3600 + " год" : Math.round(p / 60) + " хв"}` +
+    (db.since ? ` · в базі ${fmt(db.readings)} записів з ${dt(db.since)}` : "");
+}
+
+async function load() {
+  try {
+    const j = await getJSON("/api/meters");
+    state.data = j;
+    $("error").innerHTML = j.error ? errorBox(`Останнє опитування Tuya не вдалося: ${j.error}`) : "";
+    render();
+  } catch (e) {
+    if (notReady(e, load)) { $("updated").textContent = e.message; return; }
+    $("error").innerHTML = errorBox(`Не вдалося отримати дані: ${e.message}`);
+  }
+}
+
+$("head").addEventListener("click", e => {
+  const k = e.target.closest("th")?.dataset.k;
+  if (!k) return;
+  state.dir = state.sort === k ? -state.dir : (COLS.find(c => c.key === k).num ? -1 : 1);
+  state.sort = k;
+  render();
+});
+$("body").addEventListener("click", e => {
+  const id = e.target.closest("tr.row")?.dataset.id;
+  if (!id) return;
+  state.open.has(id) ? state.open.delete(id) : state.open.add(id);
+  renderBody();
+});
+$("types").addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  state.type = b.dataset.type || null;
+  render();
+});
+$("q").addEventListener("input", e => { state.q = e.target.value; renderBody(); });
+$("loadOnly").addEventListener("click", e => {
+  state.loadOnly = !state.loadOnly;
+  e.target.classList.toggle("on", state.loadOnly);
+  renderBody();
+});
+$("refresh").addEventListener("click", () => { load(); loadMonth(); loadSections(); });
+
+// ---- monthly consumption chart ----
+const month = { ym: localYm(), id: "", byDay: {}, days: 30 };
+
+function shiftMonth(d) {
+  let [y, m] = month.ym.split("-").map(Number);
+  m += d; if (m < 1) { m = 12; y--; } if (m > 12) { m = 1; y++; }
+  month.ym = `${y}-${String(m).padStart(2, "0")}`;
+  loadMonth();
+}
+
+function fillDeviceSelect() {
+  const sel = $("mDevice");
+  if (!state.data || sel.options.length > 1) return;
+  const ms = state.data.meters.filter(m => m.power_w != null || m.energy_kwh != null)
+    .sort((a, b) => a.name.localeCompare(b.name, "uk"));
+  sel.insertAdjacentHTML("beforeend", ms.map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join(""));
+  sel.value = month.id;
+}
+
+async function loadMonth() {
+  const [y, m] = month.ym.split("-").map(Number);
+  $("mLabel").textContent = `${MONTHS[m - 1]} ${y}`;
+  $("mNext").disabled = month.ym >= localYm();
+  let rows;
+  try {
+    rows = await getJSON(`/api/daily?month=${month.ym}${month.id ? "&id=" + encodeURIComponent(month.id) : ""}`);
+  } catch (e) {
+    $("mChart").innerHTML = errorBox(e.message);
+    return;
+  }
+  const byDay = Object.fromEntries(rows.map(r => [Number(r.day.slice(8)), r]));
+  const total = rows.reduce((s, r) => s + r.kwh, 0);
+  const anyCalc = rows.some(r => r.calc);
+  $("mTotal").textContent = rows.length ? `${anyCalc ? "≈ " : ""}${fmt(total, total < 100 ? 2 : 0)} кВт·год` : "";
+  Object.assign(month, { byDay, days: new Date(y, m, 0).getDate() });
+  drawMonth();
+  $("mNote").textContent = [
+    !month.id ? "Сума всіх пристроїв: якщо автомат живить інші лічильники, їхнє споживання враховано двічі." : "",
+    anyCalc ? "Світліші стовпчики — розраховано з потужності." : "",
+    rows.length ? `Дані є з ${Number(rows[0].day.slice(8))}.${rows[0].day.slice(5, 7)}.` : "За цей місяць даних немає.",
+  ].filter(Boolean).join(" ");
+}
+
+function drawMonth() {
+  const W = $("mChart").clientWidth || 760, H = 200, L = 40, B = 18, T = 8;
+  const max = Math.max(0.001, ...Object.values(month.byDay).map(r => r.kwh));
+  const nice = (() => { const p = 10 ** Math.floor(Math.log10(max)); return Math.ceil(max / p) * p; })();
+  const bw = (W - L) / month.days, y = v => T + (H - B - T) * (1 - v / nice);
+  const grid = [0, .5, 1].map(f => `<line class="g" x1="${L}" x2="${W}" y1="${y(nice * f)}" y2="${y(nice * f)}"/>
+    <text x="${L - 6}" y="${y(nice * f) + 4}" text-anchor="end">${fmt(nice * f, nice < 10 ? 1 : 0)}</text>`).join("");
+  const today = new Date(), isCur = month.ym === localYm();
+  let bars = "";
+  for (let d = 1; d <= month.days; d++) {
+    const x = L + (d - 1) * bw, r = month.byDay[d];
+    if (r) bars += `<rect class="b ${r.calc ? "calc" : ""}" x="${x + bw * .15}" y="${y(r.kwh)}" width="${bw * .7}" height="${Math.max(1, H - B - y(r.kwh))}" rx="2"><title>${d}.${month.ym.slice(5)}: ${r.calc ? "≈ " : ""}${fmt(r.kwh, 2)} кВт·год</title></rect>`;
+    if (d === 1 || d % 5 === 0 || (isCur && d === today.getDate()))
+      bars += `<text x="${x + bw / 2}" y="${H - 4}" text-anchor="middle">${d}</text>`;
+  }
+  $("mChart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${grid}${bars}</svg>`;
+}
+let rt;
+window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(drawMonth, 150); });
+
+$("mPrev").addEventListener("click", () => shiftMonth(-1));
+$("mNext").addEventListener("click", () => shiftMonth(1));
+$("mDevice").addEventListener("change", e => { month.id = e.target.value; loadMonth(); });
+
+renderHead();
+every(load, REFRESH_MS);
+every(loadMonth, REFRESH_MS * 5);
+every(loadSections, REFRESH_MS * 2);
+</script>
+</body>
+</html>

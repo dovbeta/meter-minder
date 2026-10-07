@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Комори · Meter Minder</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="page">
+    <h1>Комори</h1>
+    <span class="updated">Лічильники K401–K413 · динаміка, аномалії й подання показників у Дах</span>
+  </header>
+
+  <div id="group"></div>
+
+  <section class="panel" id="dah">
+    <div class="phead">
+      <h2>Подання показників у Дах</h2>
+      <span class="badge" id="dahStatus"></span>
+      <span class="sp"></span>
+      <button id="dahReload">Перерахувати</button>
+      <button id="dahSubmit" class="primary" disabled>Подати вибрані</button>
+    </div>
+    <div class="card dahcard"><table>
+      <thead><tr>
+        <th><input type="checkbox" id="dahAll" aria-label="Вибрати всі"></th>
+        <th>Лічильник Дах</th><th>Пристрій Tuya</th>
+        <th class="num">База</th><th class="num">+ кВт·год</th><th class="num">До подачі</th>
+        <th class="num">У Дах зараз</th><th>Останнє подання</th>
+      </tr></thead>
+      <tbody id="dahBody"><tr><td class="empty" colspan="8">Завантаження…</td></tr></tbody>
+    </table></div>
+    <div class="note" id="dahNote"></div>
+  </section>
+</div>
+<script src="/app.js"></script>
+<script src="/group.js"></script>
+<script>
+// K414_* are the parking / Monaco feeders: billed in DAH below, but not storage rooms.
+// Storage rooms differ a lot in size and use, so "vs typical room" and night-load rules would be noise.
+mountGroup($("group"), { prefix: "K4", exclude: "K414_", rules: "spike,month", noun: "Комора" });
+
+const dah = { plan: null, sel: new Set() };
+
+async function loadDah() {
+  try {
+    dah.plan = await getJSON("/api/dah/plan");
+  } catch (e) {
+    $("dahBody").innerHTML = `<tr><td colspan="8">${notReady(e, loadDah) ? loadingBox(e.message) : errorBox("Дах: " + e.message)}</td></tr>`;
+    return;
+  }
+  renderDah();
+}
+
+function renderDah() {
+  const rows = dah.plan.rows;
+  const sent = rows.filter(r => r.dah_set).length;
+  $("dahStatus").textContent = `подано ${sent} з ${rows.length}`;
+  $("dahStatus").className = "badge " + (sent === rows.length ? "on" : "warn");
+  $("dahBody").innerHTML = rows.map(r => {
+    const can = !r.problems.length && r.value != null;
+    const ls = r.last_sent;
+    return `<tr>
+      <td><input type="checkbox" data-c="${esc(r.counter_id)}" ${can ? "" : "disabled"} ${dah.sel.has(r.counter_id) ? "checked" : ""}></td>
+      <td class="name">${esc(r.counter)}</td>
+      <td>${esc(r.device)}</td>
+      <td class="num" title="на ${dt(r.anchor_ts)}">${fmt(r.anchor)}</td>
+      <td class="num">${fmt(r.kwh, 2)}</td>
+      <td class="num"><b>${fmt(r.value)}</b>${r.problems.length ? `<div class="warn">${esc(r.problems.join("; "))}</div>` : ""}</td>
+      <td class="num">${fmt(r.dah_end)}${r.dah_set ? ' <span class="badge on">подано</span>' : ""}</td>
+      <td>${ls ? `<span class="${ls.ok ? "ok" : "bad"}" title="${esc(ls.response)}">${ls.ok ? "✓" : "✗"} ${fmt(ls.value)} · ${dt(ls.ts)}</span>` : '<span class="muted">—</span>'}</td>
+    </tr>`;
+  }).join("") || `<tr><td class="empty" colspan="8">Немає зіставлених лічильників</td></tr>`;
+  const auto = dah.plan.auto || {};
+  $("dahNote").textContent =
+    (auto.enabled ? `Автоподання: ${dt(auto.next)} (останній день місяця, якщо ПК увімкнений). ` : "Автоподання вимкнено. ") +
+    "До подачі = база + кВт·год з моменту бази, округлено вниз до цілого. " +
+    (dah.plan.unmatched.length ? `Без пари в Tuya (назва має збігатися з номером у Дах): ${dah.plan.unmatched.join(", ")}.` : "");
+  updateDahButton();
+}
+
+function updateDahButton() {
+  const b = $("dahSubmit");
+  b.disabled = !dah.sel.size;
+  b.textContent = dah.sel.size ? `Подати вибрані (${dah.sel.size})` : "Подати вибрані";
+}
+
+$("dahBody").addEventListener("change", e => {
+  const c = e.target.dataset.c;
+  if (!c) return;
+  e.target.checked ? dah.sel.add(c) : dah.sel.delete(c);
+  updateDahButton();
+});
+$("dahAll").addEventListener("change", e => {
+  dah.sel = new Set(e.target.checked ? dah.plan.rows.filter(r => !r.problems.length && r.value != null).map(r => r.counter_id) : []);
+  renderDah();
+});
+$("dahReload").addEventListener("click", loadDah);
+$("dahSubmit").addEventListener("click", async () => {
+  const rows = dah.plan.rows.filter(r => dah.sel.has(r.counter_id));
+  if (!confirm("Подати в Дах:\n\n" + rows.map(r => `${r.counter}: ${r.value}`).join("\n") + "\n\nПродовжити?")) return;
+  const b = $("dahSubmit");
+  b.disabled = true; b.textContent = "Подаю…";
+  try {
+    const j = await getJSON("/api/dah/submit", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ counter_ids: [...dah.sel] }) });
+    const bad = j.results.filter(x => !x.ok);
+    alert(`Подано: ${j.results.length - bad.length}` + (bad.length ? `\nПомилки:\n${bad.map(x => `${x.counter}: ${x.message}`).join("\n")}` : ""));
+  } catch (e) {
+    alert("Не вдалося подати: " + e.message);
+  }
+  dah.sel.clear();
+  $("dahAll").checked = false;
+  loadDah();
+});
+loadDah();
+</script>
+</body>
+</html>

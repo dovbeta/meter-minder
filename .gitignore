@@ -1,0 +1,7 @@
+.env
+__pycache__/
+.venv/
+devices.json
+specs.json
+meter_minder.db*
+server.log

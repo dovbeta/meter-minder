@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Інвертори · Meter Minder</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="page">
+    <h1>Інвертори Deye</h1>
+    <span class="updated" id="updated">Завантаження…</span>
+  </header>
+  <div id="error"></div>
+  <div class="tiles" id="tiles"></div>
+  <div class="invgrid" id="cards"></div>
+  <section class="panel">
+    <div class="phead"><h2>Споживання по місяцях, кВт·год</h2><span class="sp"></span><span class="legend" id="mLegend"></span></div>
+    <div id="mChart" class="mchart lines"></div>
+    <details class="rules" style="margin-bottom:4px"><summary>Таблиця по місяцях</summary>
+      <div class="card" style="margin-top:8px"><table id="months"></table></div>
+    </details>
+    <div class="note">З історії Deye Cloud. Поточний місяць — прогноз на весь місяць (пунктир, порожня точка): споживання з 1-го числа, поділене на частку місяця, що минула. Наведіть на точку, щоб побачити значення.</div>
+  </section>
+</div>
+<script src="/app.js"></script>
+<script>
+async function load() {
+  let j;
+  try {
+    j = await getJSON("/api/inverters");
+  } catch (e) {
+    if (notReady(e, load)) { $("updated").textContent = e.message; return; }
+    $("error").innerHTML = errorBox("Deye: " + e.message);
+    return;
+  }
+  $("error").innerHTML = j.error ? errorBox("Deye: " + j.error) : "";
+  $("updated").textContent = `Deye Cloud · ${hm(j.fetched_at)} · ${j.list.length} станції`;
+  const list = [...j.list].sort((a, b) => a.station.localeCompare(b.station, "uk"));
+  const ym = localYm(), sum = f => list.reduce((s, i) => s + (f(i) || 0), 0);
+  const online = list.filter(i => i.online).length;
+  const minSoc = Math.min(...list.map(i => i.soc ?? 100));
+  const month = sum(i => j.history[String(i.station_id)]?.months[ym]?.consumed);
+  $("tiles").innerHTML = [
+    ["На зв’язку", `${online}<small> з ${list.length}</small>`, online < list.length ? "warnv" : ""],
+    ["Навантаження зараз", kw(sum(i => i.load_w))],
+    ["З мережі зараз", kw(sum(i => i.grid_w))],
+    ["Батареї", `${fmt(minSoc)}<small> % мін.</small>`, minSoc < 20 ? "warnv" : ""],
+    ["Спожито сьогодні", `${fmt(sum(i => i.today.consumed), 1)}<small> кВт·год</small>`],
+    ["Цей місяць", `${fmt(month, 0)}<small> кВт·год</small>`],
+  ].map(([k, v, c]) => `<div class="tile ${c || ""}"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+
+  const today = new Date(), dim = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+  $("cards").innerHTML = list.map(i => {
+    const h = j.history[String(i.station_id)] || { months: {}, days: {} };
+    const bat = i.battery_w == null ? "—" : i.battery_w > 5 ? `розряд ${kw(i.battery_w)}` : i.battery_w < -5 ? `заряд ${kw(-i.battery_w)}` : "очікування";
+    const mNow = h.months[ym];
+    const prevKey = Object.keys(h.months).filter(k => k < ym).pop();
+    const dvals = [];
+    for (let d = 1; d <= dim; d++) {
+      const key = `${ym}-${String(d).padStart(2, "0")}`;
+      dvals.push(d === today.getDate() ? { v: i.today.consumed, t: true } : d < today.getDate() ? { v: h.days[key]?.consumed } : { v: null });
+    }
+    const dmax = Math.max(1, ...dvals.map(x => x.v || 0));
+    return `<div class="invc ${i.online ? "" : "offline"}">
+      <div class="invh"><b>${esc(i.station)}</b>
+        <span><span class="dot ${i.online ? "on" : "off"}"></span>${i.online ? "на зв’язку" : "немає зв’язку"}</span>
+        <span class="sp"></span><span class="muted">${fmt((i.rated_w || 0) / 1000)} кВт · дані ${ago(i.collected_at)}</span></div>
+      <div class="flow">
+        <div>Мережа<b>${kw(i.grid_w)}</b><small>${i.grid_w < 0 ? "віддача" : "споживання"}</small></div>
+        <div>Навантаження<b>${kw(i.load_w)}</b><small title="по фазах L1 / L2 / L3">${(i.load_phases || []).map(p => fmt(p)).join(" / ")} Вт</small></div>
+        <div>Батарея<b>${fmt(i.soc)}%</b><small>${bat}</small><div class="socbar"><i class="${i.soc < 20 ? "low" : ""}" style="width:${i.soc || 0}%"></i></div></div>
+        <div>Сонце<b>${kw(i.pv_w)}</b><small>${fmt(i.today.pv, 1)} кВт·год</small></div>
+      </div>
+      <div class="kv2">
+        <span>Сьогодні</span><span>спожито <b>${fmt(i.today.consumed, 1)}</b> · з мережі ${fmt(i.today.bought, 1)} · заряд ${fmt(i.today.charged, 1)} / розряд ${fmt(i.today.discharged, 1)} кВт·год</span>
+        <span>${monLabel(ym)}</span><span>${mNow ? `спожито <b>${fmt(mNow.consumed, 0)}</b> · з мережі ${fmt(mNow.bought, 0)} кВт·год` : "—"}</span>
+        <span>${prevKey ? monLabel(prevKey) : "Мин. місяць"}</span><span>${prevKey ? `спожито ${fmt(h.months[prevKey].consumed, 0)} кВт·год` : "—"}</span>
+        <span>Мережа</span><span>${(i.grid_voltage || []).map(v => fmt(v)).join(" / ")} В</span>
+        <span>Температура</span><span>інвертор ${fmt(i.temp_ac, 1)} °C · батарея ${fmt(i.temp_battery, 1)} °C · ${fmt(i.battery_v, 1)} В</span>
+      </div>
+      <h4 class="gh">Споживання по днях · ${monLabel(ym)}</h4>
+      <div class="dbars">${dvals.map((x, n) => `<i class="${x.v == null ? "nodata" : x.t ? "today" : ""}" style="height:${x.v == null ? 2 : Math.max(2, x.v / dmax * 100)}%" title="${n + 1}.${ym.slice(5)}: ${x.v == null ? "—" : fmt(x.v, 1) + " кВт·год"}"></i>`).join("")}</div>
+      <h4 class="gh" style="margin-top:12px">Останні 24 год</h4>
+      <div data-inv="${esc(i.sn)}" class="muted">Завантаження…</div>
+      <div class="legend"><span><i></i>навантаження</span><span><i class="g"></i>мережа</span></div>
+    </div>`;
+  }).join("") || '<div class="muted">Немає інверторів</div>';
+  list.forEach(i => loadChart(i.sn));
+
+  drawMonths(list, j.history);
+  const months = [...new Set(list.flatMap(i => Object.keys(j.history[String(i.station_id)]?.months || {})))].sort().reverse();
+  $("months").innerHTML = `<thead><tr><th>Місяць</th>${list.map(i => `<th class="num">${esc(i.station)}</th>`).join("")}<th class="num">Разом</th></tr></thead><tbody>${
+    months.map(m => {
+      const v = list.map(i => j.history[String(i.station_id)]?.months[m]?.consumed);
+      return `<tr><td>${monLabel(m)}${m === ym ? ' <span class="badge">поточний</span>' : ""}</td>${v.map(x => `<td class="num">${fmt(x, 0)}</td>`).join("")}<td class="num"><b>${fmt(v.reduce((s, x) => s + (x || 0), 0), 0)}</b></td></tr>`;
+    }).join("") || `<tr><td class="empty" colspan="${list.length + 2}">Немає історії</td></tr>`}</tbody>`;
+}
+
+// Stacked monthly consumption, one colour per station; the current month is drawn paler (incomplete).
+let lastMonths = null;
+function drawMonths(list, history) {
+  lastMonths = [list, history];
+  const ym = localYm();
+  const months = [...new Set(list.flatMap(i => Object.keys(history[String(i.station_id)]?.months || {})))].sort();
+  const el = $("mChart");
+  if (!months.length) { el.innerHTML = '<div class="muted">Немає історії</div>'; return; }
+  const W = el.clientWidth || 700, H = 260, L = 52, R = 28, B = 20, T = 12;
+  const raw = list.map(i => months.map(m => history[String(i.station_id)]?.months[m]?.consumed ?? null));
+  // the current month is plotted as a forecast for the whole month (consumed so far / elapsed share)
+  const now = new Date(), dim = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const elapsed = (now.getDate() - 1 + (now.getHours() + now.getMinutes() / 60) / 24) / dim;
+  const vals = raw.map(vs => vs.map((v, n) => v != null && months[n] === ym && elapsed > 0 ? v / elapsed : v));
+  const max = Math.max(1, ...vals.flat().filter(v => v != null));
+  const nice = (() => { const p = 10 ** Math.floor(Math.log10(max)); return Math.ceil(max / p) * p; })();
+  const y = v => T + (H - B - T) * (1 - v / nice);
+  const step = (W - L - R) / Math.max(1, months.length - 1);
+  const x = n => L + n * step;
+  const grid = [0, .25, .5, .75, 1].map(f => `<line class="g" x1="${L}" x2="${W - R}" y1="${y(nice * f)}" y2="${y(nice * f)}"/>
+    <text x="${L - 6}" y="${y(nice * f) + 4}" text-anchor="end">${fmt(nice * f)}</text>`).join("");
+  const labels = months.map((m, n) => `<text x="${x(n)}" y="${H - 4}" text-anchor="middle">${monLabel(m)}</text>`).join("");
+  const cur = months.indexOf(ym);  // current month is incomplete: dashed segment + hollow point
+  const lines = vals.map((vs, k) => {
+    const pts = vs.map((v, n) => v == null ? null : [x(n), y(v), v, n]).filter(Boolean);
+    const full = pts.filter(p => p[3] !== cur), last = pts.find(p => p[3] === cur);
+    const path = full.map((p, n) => `${n ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join("");
+    const tail = last && full.length ? `<path class="s${k} dash" d="M${full[full.length - 1][0]},${full[full.length - 1][1]}L${last[0]},${last[1]}"/>` : "";
+    const dots = pts.map(p => `<circle class="s${k} ${p[3] === cur ? "cur" : ""}" cx="${p[0]}" cy="${p[1]}" r="3.5"><title>${esc(list[k].station)} · ${monLabel(months[p[3]])}: ${p[3] === cur ? `прогноз ≈ ${fmt(p[2])} кВт·год (спожито поки ${fmt(raw[k][p[3]])})` : `${fmt(p[2])} кВт·год`}</title></circle>`).join("");
+    return `<path class="s${k}" d="${path}"/>${tail}${dots}`;
+  }).join("");
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${grid}${labels}${lines}</svg>`;
+  $("mLegend").innerHTML = list.map((i, k) => `<span><i class="s${k}"></i>${esc(i.station)}</span>`).join("");
+}
+let rt;
+window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => lastMonths && drawMonths(...lastMonths), 150); });
+
+async function loadChart(sn) {
+  let pts;
+  try { pts = await getJSON(`/api/inverter-history?sn=${encodeURIComponent(sn)}&hours=24`); } catch { return; }
+  const el = document.querySelector(`[data-inv="${CSS.escape(sn)}"]`);
+  if (!el) return;
+  el.classList.remove("muted");
+  el.innerHTML = lineChart(pts, { height: 70, series: [1, 2], classes: ["", "g"] });
+}
+
+every(load, REFRESH_MS * 2);
+</script>
+</body>
+</html>

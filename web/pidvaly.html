@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Підвали · Meter Minder</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="page">
+    <h1>Підвали</h1>
+    <span class="updated">Лічильники Pidval… · динаміка по місяцях і днях, аномалії</span>
+  </header>
+  <div id="group"></div>
+</div>
+<script src="/app.js"></script>
+<script src="/group.js"></script>
+<script>
+mountGroup($("group"), { prefix: "Pidval", noun: "Підвал" });
+</script>
+</body>
+</html>
