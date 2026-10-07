@@ -45,12 +45,12 @@ echo "--- building and restarting"
 set -euo pipefail
 DIR=$1 COMMIT=$2
 cd "$DIR/src.new"
-podman build --network=host -q -t localhost/meter-minder:latest . >/dev/null
+podman build --network=host --format docker -q -t localhost/meter-minder:latest . >/dev/null
 
 # backup the DB before swapping versions (keeps the last 14)
 if [ -f "$DIR/data/meter_minder.db" ]; then
   mkdir -p "$DIR/backups"
-  podman run --rm -v "$DIR/data:/data:Z" -v "$DIR/backups:/backups:Z" localhost/meter-minder:latest \
+  podman run --rm --user 0 -v "$DIR/data:/data:Z" -v "$DIR/backups:/backups:Z" localhost/meter-minder:latest \
     python -c "import sqlite3,time; s=sqlite3.connect('/data/meter_minder.db'); d=sqlite3.connect(time.strftime('/backups/meter_minder_%Y%m%d_%H%M%S.db')); s.backup(d)"
   ls -1t "$DIR"/backups/meter_minder_*.db | tail -n +15 | xargs -r rm -f
 fi
