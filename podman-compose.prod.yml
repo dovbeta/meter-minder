@@ -1,0 +1,16 @@
+# Prod stack on the Netcup host. Layout on the server (see infra/deploy.sh):
+#   /opt/meter-minder/src        code from `git archive` (this file lives here)
+#   /opt/meter-minder/data       SQLite DB + caches (persistent, never deleted by deploys)
+#   /opt/meter-minder/.env.prod  secrets (not in git)
+name: meter-minder
+services:
+  app:
+    image: localhost/meter-minder:latest
+    env_file: ../.env.prod
+    environment:
+      AUTH_COOKIE_SECURE: "1"
+    ports:
+      - "127.0.0.1:8090:8765"   # only Caddy faces the internet
+    volumes:
+      - ../data:/data:Z,U
+    restart: unless-stopped

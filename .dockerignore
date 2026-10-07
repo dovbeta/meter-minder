@@ -1,0 +1,13 @@
+.git
+.venv
+.claude
+__pycache__
+data
+infra
+*.db
+*.db-*
+.env
+.env.*
+server.log
+devices.json
+specs.json

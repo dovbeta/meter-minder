@@ -26,7 +26,10 @@ a:hover { text-decoration: underline; }
 .tabs a { color: var(--muted); padding: 15px 12px 13px; border-bottom: 2px solid transparent; white-space: nowrap; font-weight: 500; }
 .tabs a:hover { color: var(--text); text-decoration: none; }
 .tabs a.on { color: var(--text); border-bottom-color: var(--accent); }
-@media (max-width: 560px) { .brand span { display: none; } .navin { gap: 8px; } }
+.navin .sp { flex: 1; }
+.who { white-space: nowrap; font-size: 13px; }
+button.link { border: 0; background: none; color: var(--accent); padding: 4px; }
+@media (max-width: 560px) { .brand span, .who .muted { display: none; } .navin { gap: 8px; } }
 
 .wrap { max-width: 1200px; margin: 0 auto; padding: 20px 16px 48px; }
 header.page { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-bottom: 16px; }

@@ -1,8 +1,7 @@
-"""Local web page with the list of Tuya meters + SQLite history.
+"""Meter Minder web server: polls Tuya/Deye into SQLite, serves the pages and API.
 
-Run: .venv\\Scripts\\python.exe server.py
-Background (no console, logs to server.log): .venv\\Scripts\\pythonw.exe server.py
-Installed as a logon task by install_service.ps1.
+Run: .venv\\Scripts\\python.exe server.py   (or the container, see Dockerfile)
+Every page and API call needs a login (users: python auth.py add-user <login> --role admin).
 """
 import json
 import os
@@ -11,17 +10,24 @@ import threading
 import time
 import traceback
 from datetime import datetime, timedelta
+from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import analytics
 import dah
+from auth import Auth
 import deye
 from store import Store, day_start, month_start
 from tuya_meters import LOG_CODE, fetch_meters, log_increments, make_cloud, report_logs
 
+HOST = os.getenv("HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "8765"))
+# behind HTTPS (Caddy) the session cookie must be Secure
+COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "0") == "1"
+COOKIE = "mm_session"
+PUBLIC_PATHS = {"/health", "/login", "/login.html", "/app.css", "/favicon.svg", "/api/login"}
 POLL_SECONDS = int(os.getenv("POLL_SECONDS", "600"))  # ~6 status calls + 1 log call per relay
 LOG_MAX_BACK_S = 7 * 86400  # Tuya keeps report logs ~7 days
 # Automatic DAH submission on the last day of the month, at the first poll after this time.
@@ -32,6 +38,7 @@ WEB = ROOT / "web"
 PAGES = {"inverters", "komory", "pidvaly"}
 
 store = Store(max_gap_s=int(POLL_SECONDS * 1.5))
+auth = Auth(store)
 _state = {"data": None, "error": None, "inverters": None, "deye_error": None}
 _deye_hist = {"at": 0, "data": {}}
 DEYE_HISTORY_TTL = 3600
@@ -142,6 +149,11 @@ class NotReady(RuntimeError):
     """First poll after start hasn't finished yet."""
 
 
+def auth_session_age():
+    from auth import SESSION_DAYS
+    return SESSION_DAYS * 86400
+
+
 def current_devices():
     if _state["data"] is None:
         raise NotReady("Збираю перші дані з Tuya…")
@@ -190,28 +202,77 @@ class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=str(WEB), **kw)
 
-    def _json(self, obj, code=200):
+    def _json(self, obj, code=200, cookie=None):
         body = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        if cookie is not None:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(body)
 
+    def _token(self):
+        c = SimpleCookie(self.headers.get("Cookie", ""))
+        return c[COOKIE].value if COOKIE in c else None
+
+    def _cookie(self, token, max_age):
+        return (f"{COOKIE}={token}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict"
+                + ("; Secure" if COOKIE_SECURE else ""))
+
+    def _client(self):
+        return self.headers.get("X-Forwarded-For", self.client_address[0]).split(",")[0].strip()
+
     def do_POST(self):
         # JSON-only: browsers can't send it cross-site without a CORS preflight we never allow.
-        if self.path != "/api/dah/submit" or self.headers.get("Content-Type") != "application/json":
-            return self._json({"error": "not found"}, 404)
+        if self.headers.get("Content-Type") != "application/json":
+            return self._json({"error": "expected application/json"}, 415)
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-            return self._json(submit_to_dah(set(body.get("counter_ids") or [])))
-        except Exception as e:
-            return self._json({"error": str(e)}, 502)
+        except ValueError:
+            return self._json({"error": "bad json"}, 400)
+        if self.path == "/api/login":
+            token = auth.login(str(body.get("login", "")).strip(), str(body.get("password", "")))
+            if not token:
+                print(time.strftime("%Y-%m-%d %H:%M:%S"), f"login failed: {body.get('login')!r} from {self._client()}")
+                time.sleep(1)  # slows down password guessing
+                return self._json({"error": "Невірний логін або пароль"}, 401)
+            return self._json({"ok": True}, cookie=self._cookie(token, auth_session_age()))
+        user = auth.user(self._token())
+        if not user:
+            return self._json({"error": "Потрібен вхід"}, 401)
+        if self.path == "/api/logout":
+            auth.logout(self._token())
+            return self._json({"ok": True}, cookie=self._cookie("", 0))
+        if self.path == "/api/dah/submit":
+            if user["role"] != "admin":
+                return self._json({"error": "Подавати показники може лише адміністратор"}, 403)
+            try:
+                print(time.strftime("%Y-%m-%d %H:%M:%S"), f"DAH submit by {user['login']}")
+                return self._json(submit_to_dah(set(body.get("counter_ids") or [])))
+            except Exception as e:
+                return self._json({"error": str(e)}, 502)
+        return self._json({"error": "not found"}, 404)
 
     def do_GET(self):
         url = urlparse(self.path)
         q = parse_qs(url.query)
+        if url.path == "/health":
+            return self._json({"ok": True, "tuya": _state["data"] is not None and not _state["error"],
+                               "deye": _state["inverters"] is not None and not _state["deye_error"]})
+        user = None if url.path in PUBLIC_PATHS else auth.user(self._token())
+        if url.path not in PUBLIC_PATHS and not user:
+            if url.path.startswith("/api/"):
+                return self._json({"error": "Потрібен вхід"}, 401)
+            self.send_response(302)
+            self.send_header("Location", "/login?next=" + url.path)
+            self.end_headers()
+            return
+        if url.path == "/login":
+            self.path = "/login.html"
         try:
+            if url.path == "/api/me":
+                return self._json(user)
             if url.path == "/api/meters":
                 return self._json(meters_payload())
             if url.path == "/api/history":
@@ -248,5 +309,5 @@ if __name__ == "__main__":
     if sys.stdout is None:  # pythonw: no console
         sys.stdout = sys.stderr = open(ROOT / "server.log", "a", encoding="utf-8", buffering=1)
     threading.Thread(target=collector, daemon=True).start()
-    print(time.strftime("%Y-%m-%d %H:%M:%S"), f"Meter Minder: http://localhost:{PORT}  (poll every {POLL_SECONDS}s)")
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    print(time.strftime("%Y-%m-%d %H:%M:%S %Z"), f"Meter Minder: http://{HOST}:{PORT}  (poll every {POLL_SECONDS}s)", flush=True)
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

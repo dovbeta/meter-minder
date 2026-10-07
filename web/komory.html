@@ -44,6 +44,8 @@
 mountGroup($("group"), { prefix: "K4", exclude: "K414_", rules: "spike,month", noun: "Комора" });
 
 const dah = { plan: null, sel: new Set() };
+let isAdmin = false;  // only admins may submit to DAH (the server enforces it too)
+ME.then(u => { isAdmin = u.role === "admin"; if (dah.plan) renderDah(); });
 
 async function loadDah() {
   try {
@@ -61,7 +63,7 @@ function renderDah() {
   $("dahStatus").textContent = `подано ${sent} з ${rows.length}`;
   $("dahStatus").className = "badge " + (sent === rows.length ? "on" : "warn");
   $("dahBody").innerHTML = rows.map(r => {
-    const can = !r.problems.length && r.value != null;
+    const can = isAdmin && !r.problems.length && r.value != null;
     const ls = r.last_sent;
     return `<tr>
       <td><input type="checkbox" data-c="${esc(r.counter_id)}" ${can ? "" : "disabled"} ${dah.sel.has(r.counter_id) ? "checked" : ""}></td>
@@ -78,7 +80,9 @@ function renderDah() {
   $("dahNote").textContent =
     (auto.enabled ? `Автоподання: ${dt(auto.next)} (останній день місяця, якщо ПК увімкнений). ` : "Автоподання вимкнено. ") +
     "До подачі = база + кВт·год з моменту бази, округлено вниз до цілого. " +
-    (dah.plan.unmatched.length ? `Без пари в Tuya (назва має збігатися з номером у Дах): ${dah.plan.unmatched.join(", ")}.` : "");
+    (dah.plan.unmatched.length ? `Без пари в Tuya (назва має збігатися з номером у Дах): ${dah.plan.unmatched.join(", ")}.` : "") +
+    (isAdmin ? "" : " Подавати показники може лише адміністратор.");
+  for (const id of ["dahSubmit", "dahAll"]) $(id).hidden = !isAdmin;
   updateDahButton();
 }
 

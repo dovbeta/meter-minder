@@ -15,21 +15,72 @@ Deye Cloud ──┤   10 хв → SQLite       └── /pidvaly     Підв�
 
 - Лічильники фізично підключені по Wi-Fi до роутерів Tenda за NAT, тому з мережі будинку напряму
   недоступні — дані беруться з хмар Tuya і Deye.
-- Сервер слухає лише `127.0.0.1:8765`: сторінки доступні тільки на цьому ПК, авторизації немає.
+- Прод: https://meters.dovbeta.com (Netcup, контейнер за Caddy). Усі сторінки й API — лише після входу.
 
-## Швидкий старт
+## Швидкий старт (локально)
 
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 copy .env.example .env        # заповнити ключі, див. «Налаштування»
+.\.venv\Scripts\python.exe auth.py add-user <логін> --role admin   # пароль запитає
 .\.venv\Scripts\python.exe server.py
 ```
 
 Відкрити http://localhost:8765. Перші дані з'являються приблизно за хвилину після запуску
 (до того сторінки показують «Збираю перші дані…»).
 
-### Як фоновий сервіс Windows
+> Опитувати й подавати в Дах має **лише один** запущений екземпляр. Якщо працює прод, локальний
+> сервер запускайте з `DAH_AUTO_SUBMIT=0` або не запускайте зовсім.
+
+## Користувачі
+
+Ролі: `viewer` — перегляд, `admin` — ще й подання показників у Дах. Сесія — 30 днів (cookie
+`HttpOnly`, `SameSite=Strict`, на проді `Secure`). Паролі зберігаються як PBKDF2-SHA256, сесії — як хеш токена.
+
+| Дія | Команда (локально — `.\.venv\Scripts\python.exe auth.py …`, на сервері — див. «Деплой») |
+|---|---|
+| Список | `auth.py list` |
+| Додати | `auth.py add-user <логін> --role viewer\|admin` (пароль ≥ 10 символів, запитується інтерактивно) |
+| Змінити пароль | `auth.py passwd <логін>` (скидає всі сесії користувача) |
+| Роль | `auth.py set-role <логін> viewer\|admin` |
+| Заблокувати / розблокувати | `auth.py disable <логін>` / `auth.py enable <логін>` |
+
+## Деплой (Netcup)
+
+Сервер `root@89.58.27.95` (ключ `~/.ssh/dovbeta_deploy`), спільний Caddy + Podman.
+Каталог `/opt/meter-minder`:
+
+| Шлях | Що | Деплой змінює? |
+|---|---|---|
+| `src/` | Код з `git archive` потрібного коміту | так |
+| `data/` | `meter_minder.db`, `specs.json` | ніколи |
+| `backups/` | Копія БД перед кожним деплоєм (останні 14) | додає |
+| `.env.prod` | Ключі (як `.env`, див. `.env.example`) | ніколи |
+| `.deployed_commit` | Задеплоєний коміт | так |
+
+Контейнер слухає `127.0.0.1:8090`, назовні — лише через Caddy (`infra/meter-minder.caddy`,
+HTTPS автоматично). У контейнері `TZ=Europe/Kyiv` (сервер у Europe/Berlin), дані в томі `/data`.
+
+```bash
+infra/deploy.sh --dry-run    # що задеплоєно і що зміниться
+infra/deploy.sh              # задеплоїти HEAD (має бути запушений)
+infra/deploy.sh <commit>     # конкретний коміт або відкат
+```
+
+Скрипт: завантажує код → збирає образ → бекапить БД → перезапускає контейнер → перевіряє
+`/health` і що API без входу дає 401 → оновлює сайт Caddy, якщо він змінився.
+
+Керування користувачами на сервері (пароль вводиться інтерактивно, тому `ssh -t`):
+
+```bash
+ssh -t -i ~/.ssh/dovbeta_deploy root@89.58.27.95 \
+  podman exec -it meter-minder_app_1 python auth.py add-user <логін> --role admin
+```
+
+Логи: `ssh … podman logs --tail 100 meter-minder_app_1`.
+
+### Як фоновий сервіс Windows (локальний варіант)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install_service.ps1
@@ -136,6 +187,9 @@ UPDATE dah_anchor SET value = <показник>, ts = <unix-час, на яки
 | `POST /api/dah/submit` `{"counter_ids": […]}` | Подати показники; лише `Content-Type: application/json` |
 
 Поки йде перше опитування після старту, API відповідає `503 {"loading": true}`.
+Без сесії: API — `401`, сторінки — перенаправлення на `/login`. Відкриті лише `/health`, `/login`,
+`POST /api/login`. `POST /api/logout`, `GET /api/me` — поточний користувач.
+`POST /api/dah/submit` — лише для ролі `admin`.
 
 ## Дані (`meter_minder.db`)
 
@@ -147,6 +201,7 @@ UPDATE dah_anchor SET value = <показник>, ts = <unix-час, на яки
 | `log_cursor` | До якого моменту імпортовано логи кожного реле |
 | `inverter_readings` | Знімки інверторів Deye (основні показники + усі параметри JSON) |
 | `dah_anchor`, `dah_submission` | Бази показників і журнал подань у Дах |
+| `users`, `sessions` | Користувачі (хеш пароля, роль) і сесії (хеш токена, строк дії) |
 
 Історія прив'язана до ID пристрою, тож перейменування в SmartLife її не губить. Видалення
 й повторне додавання пристрою в SmartLife зазвичай змінює ID — тоді історія почнеться заново.
@@ -155,7 +210,9 @@ UPDATE dah_anchor SET value = <показник>, ts = <unix-час, на яки
 
 | Файл | Призначення |
 |---|---|
-| `server.py` | Вебсервер, фонове опитування Tuya/Deye, автоподання в Дах |
+| `server.py` | Вебсервер, фонове опитування Tuya/Deye, автоподання в Дах, вхід/вихід |
+| `auth.py` | Користувачі й сесії; CLI керування користувачами |
+| `Dockerfile`, `podman-compose.prod.yml`, `infra/` | Контейнер, прод-стек, сайт Caddy, скрипт деплою |
 | `tuya_meters.py` | Tuya Cloud: пакетні запити, нормалізація одиниць, розкодування фаз, report-logs |
 | `deye.py` | DeyeCloud OpenAPI: токен, знімки інверторів, історія станцій |
 | `dah.py` | Дах API: лічильники, поточні показники, зіставлення, план і подання |

@@ -23,6 +23,10 @@ const $ = (id) => document.getElementById(id);
 
 async function getJSON(url, opts) {
   const r = await fetch(url, opts);
+  if (r.status === 401) {  // session expired: back to the login page, then return here
+    location.href = "/login?next=" + encodeURIComponent(location.pathname);
+    throw new Error("Потрібен вхід");
+  }
   const j = await r.json();
   if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { loading: !!j.loading });
   return j;
@@ -70,5 +74,17 @@ const PAGES = [["/", "Огляд"], ["/inverters", "Інвертори"], ["/kom
   document.body.insertAdjacentHTML("afterbegin", `<nav class="topnav"><div class="navin">
     <a class="brand" href="/"><img src="/favicon.svg" alt=""><span>Meter Minder</span></a>
     <div class="tabs">${PAGES.map(([h, t]) => `<a href="${h}" class="${cur === h ? "on" : ""}">${t}</a>`).join("")}</div>
+    <span class="sp"></span>
+    <span class="who" id="who"></span>
   </div></nav>`);
 })();
+
+// Current user ({login, role}); pages use it to hide admin-only actions.
+const ME = getJSON("/api/me").then(u => {
+  $("who").innerHTML = `<span class="muted">${esc(u.login)}</span> <button id="logout" class="link">Вийти</button>`;
+  $("logout").addEventListener("click", async () => {
+    await fetch("/api/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    location.href = "/login";
+  });
+  return u;
+}).catch(() => ({ login: null, role: "viewer" }));

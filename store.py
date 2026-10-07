@@ -1,12 +1,15 @@
 """SQLite storage of meter snapshots + per-reading energy increments."""
 import json
+import os
 import sqlite3
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
-DB_FILE = Path(__file__).parent / "meter_minder.db"
+# Writable data (DB, caches) lives here; in the container this is the mounted /data volume.
+DATA_DIR = Path(os.getenv("DATA_DIR") or Path(__file__).parent)
+DB_FILE = DATA_DIR / "meter_minder.db"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
@@ -179,6 +182,14 @@ class Store:
                           "WHERE sn = ? AND ts >= ? ORDER BY ts", (sn, since))
         step = max(1, len(rows) // points)
         return [[r["ts"], r["load_w"], r["grid_w"], r["soc"]] for r in rows[::step]]
+
+    def execute(self, sql, args=()):
+        with self.lock, self.con:
+            self.con.execute(sql, args)
+
+    def execute_script(self, sql):
+        with self.lock:
+            self.con.executescript(sql)
 
     def query(self, sql, args=()):
         with self.lock:

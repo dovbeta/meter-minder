@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
 
-SPECS_FILE = ROOT / "specs.json"
+SPECS_FILE = Path(os.getenv("DATA_DIR") or ROOT) / "specs.json"
 BATCH = 20  # Tuya batch endpoints accept up to 20 ids
 COUNTER_CODES = ("total_forward_energy", "forward_energy_total")
 LOG_CODE = "add_ele"  # per-report energy increment of relays without own counter

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Вхід · Meter Minder</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+<style>
+.login { max-width: 360px; margin: 12vh auto 0; padding: 0 16px; }
+.login .brand { justify-content: center; font-size: 20px; margin-bottom: 20px; }
+.login .brand img { width: 30px; height: 30px; }
+.login form { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; display: grid; gap: 12px; }
+.login label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.login input { font: inherit; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+.login input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.login button { padding: 9px; }
+.login .err { margin: 0; }
+</style>
+</head>
+<body>
+<div class="login">
+  <div class="brand"><img src="/favicon.svg" alt=""><span>Meter Minder</span></div>
+  <form id="f">
+    <label>Логін<input name="login" autocomplete="username" required autofocus></label>
+    <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
+    <div id="msg"></div>
+    <button class="primary" type="submit">Увійти</button>
+  </form>
+</div>
+<script>
+document.getElementById("f").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target, b = f.querySelector("button"), msg = document.getElementById("msg");
+  b.disabled = true; msg.innerHTML = "";
+  try {
+    const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ login: f.login.value, password: f.password.value }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    const next = new URLSearchParams(location.search).get("next") || "/";
+    location.href = next.startsWith("/") && !next.startsWith("//") ? next : "/";
+  } catch (err) {
+    msg.innerHTML = `<div class="err"></div>`;
+    msg.firstChild.textContent = err.message;
+    b.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
