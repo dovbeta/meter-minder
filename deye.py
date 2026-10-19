@@ -16,11 +16,14 @@ BASE = os.getenv("DEYE_BASE", "https://eu1-developer.deyecloud.com") + "/v1.0"
 # Stations in the account that don't belong to this building.
 EXCLUDE = {s.strip() for s in os.getenv("DEYE_EXCLUDE_STATIONS", "Boratyn").split(",") if s.strip()}
 OFFLINE_AFTER_S = 30 * 60
+# Deye Cloud occasionally answers 500 "Service Currently Unavailable" or a gateway 504;
+# one retry shortly after usually succeeds instead of losing the whole poll.
+RETRY_DELAY_S = 30
 
 _token = {"value": None, "exp": 0}
 
 
-def _post(path, body, auth=True, query=""):
+def _post(path, body, auth=True, query="", retry=True):
     headers = {"Content-Type": "application/json"}
     if auth:
         headers["Authorization"] = "bearer " + _access_token()
@@ -31,7 +34,18 @@ def _post(path, body, auth=True, query=""):
     except urllib.error.HTTPError as e:
         if e.code == 401:
             _token["value"] = None
-        raise RuntimeError(f"Deye {path}: HTTP {e.code} {e.read()[:200].decode('utf-8', 'replace')}")
+        msg = f"Deye {path}: HTTP {e.code} {e.read()[:200].decode('utf-8', 'replace')}"
+        if e.code >= 500 and retry:
+            print(time.strftime("%Y-%m-%d %H:%M:%S"), f"{msg[:120]} — retrying in {RETRY_DELAY_S}s", flush=True)
+            time.sleep(RETRY_DELAY_S)
+            return _post(path, body, auth, query, retry=False)
+        raise RuntimeError(msg)
+    except (urllib.error.URLError, TimeoutError) as e:  # network error / read timeout
+        if retry:
+            print(time.strftime("%Y-%m-%d %H:%M:%S"), f"Deye {path}: {e} — retrying in {RETRY_DELAY_S}s", flush=True)
+            time.sleep(RETRY_DELAY_S)
+            return _post(path, body, auth, query, retry=False)
+        raise RuntimeError(f"Deye {path}: {e}")
     if not res.get("success"):
         raise RuntimeError(f"Deye {path}: {res.get('code')} {res.get('msg')}")
     return res
