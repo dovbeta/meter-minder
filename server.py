@@ -19,6 +19,7 @@ import analytics
 import dah
 from auth import Auth
 import deye
+import ha_source
 from store import Store, day_start, month_start
 from tuya_meters import LOG_CODE, fetch_meters, log_increments, make_cloud, report_logs
 
@@ -35,6 +36,14 @@ POLL_SECONDS = int(os.getenv("POLL_SECONDS", "3600"))
 # status poll; Tuya keeps them ~7 days, so nothing is lost — "today" for relays just lags.
 RELAY_LOG_SYNC_SECONDS = int(os.getenv("RELAY_LOG_SYNC_SECONDS", "10800"))
 DAH_RETRY_SECONDS = 300  # poll interval inside the DAH auto-submission window
+# Where Tuya device data comes from: "cloud" (Tuya IoT Core API, quota-limited) or "ha"
+# (Home Assistant's Tuya integration, no quota; see ha_source.py). Deye stays on POLL_SECONDS.
+TUYA_SOURCE = os.getenv("TUYA_SOURCE", "cloud")
+HA_POLL_SECONDS = int(os.getenv("HA_POLL_SECONDS", "300"))
+TUYA_INTERVAL = HA_POLL_SECONDS if TUYA_SOURCE == "ha" else POLL_SECONDS
+# A relay seen in HA for the first time: its running total covers the time since HA started;
+# count it only if no other source delivered this relay's energy recently.
+HA_FIRST_COUNT_AFTER_S = 6 * 3600
 LOG_MAX_BACK_S = 7 * 86400  # Tuya keeps report logs ~7 days
 # Automatic DAH submission on the last day of the month, at the first poll after this time.
 DAH_AUTO_SUBMIT = os.getenv("DAH_AUTO_SUBMIT", "1") == "1"
@@ -43,7 +52,7 @@ ROOT = Path(__file__).parent
 WEB = ROOT / "web"
 PAGES = {"inverters", "komory", "pidvaly"}
 
-store = Store(max_gap_s=int(POLL_SECONDS * 1.5))
+store = Store(max_gap_s=int(TUYA_INTERVAL * 1.5))
 auth = Auth(store)
 _state = {"data": None, "error": None, "inverters": None, "deye_error": None}
 _deye_hist = {"at": 0, "data": {}}
@@ -52,34 +61,58 @@ DEYE_HISTORY_TTL = 3600
 
 def collector():
     cloud = None
-    last_log_sync = 0.0
+    last_log_sync = last_deye = 0.0
     while True:
         started = time.time()
         try:
-            if cloud is None:  # network may not be up yet right after logon
-                cloud = make_cloud()
-            data = fetch_meters(cloud)
-            store.save(data)
-            _state.update(data=data, error=None)
-            # always fresh right before the DAH auto-submission, which uses relay energy
-            win_start, win_end = dah_auto_window()
-            if (started - last_log_sync >= RELAY_LOG_SYNC_SECONDS - 60
-                    or win_start <= datetime.now() < win_end):
-                sync_relay_logs(cloud, data)
-                last_log_sync = started
+            if TUYA_SOURCE == "ha":
+                poll_ha()
+            else:
+                if cloud is None:  # network may not be up yet right after logon
+                    cloud = make_cloud()
+                data = fetch_meters(cloud)
+                store.save(data)
+                _state.update(data=data, error=None)
+                # always fresh right before the DAH auto-submission, which uses relay energy
+                win_start, win_end = dah_auto_window()
+                if (started - last_log_sync >= RELAY_LOG_SYNC_SECONDS - 60
+                        or win_start <= datetime.now() < win_end):
+                    sync_relay_logs(cloud, data)
+                    last_log_sync = started
             auto_submit_dah()
         except Exception as e:  # keep polling; show the error on the page
             traceback.print_exc()
             _state["error"] = str(e)
-        poll_inverters()
+        if started - last_deye >= POLL_SECONDS - 60:
+            poll_inverters()
+            last_deye = started
         time.sleep(next_sleep(started))
+
+
+def poll_ha():
+    """One snapshot of the Tuya devices through Home Assistant, plus relay energy."""
+    known = {r["id"]: r for r in store.query("SELECT id, category, type, product, model FROM devices")}
+    data = ha_source.fetch_meters(known)
+    if not data["meters"]:
+        raise RuntimeError("Home Assistant: no Tuya devices")
+    store.save(data)
+    _state.update(data=data, error=None)
+    ts = data["fetched_at"]
+    for m in data["meters"]:
+        total = m.get("ha_energy_total")
+        # counters use their own cumulative value; relays that never reported add_ele logs
+        # (e.g. Brody XATA, K200 Emeter) keep power integration as before
+        if total is None or m["energy_kwh"] is not None or not store.is_log_device(m["id"]):
+            continue
+        last = store.log_cursor(m["id"]) or 0
+        store.add_ha_energy(m["id"], total, ts, count_first=ts - last > HA_FIRST_COUNT_AFTER_S)
 
 
 def next_sleep(started, now=None):
     """Seconds until the next poll: every POLL_SECONDS, but the 20-minute DAH auto-submission
     window must not fall between two polls — wake at its start and poll often inside it."""
     now = now or time.time()
-    nxt = started + POLL_SECONDS
+    nxt = started + TUYA_INTERVAL
     if DAH_AUTO_SUBMIT:
         ws, we = (d.timestamp() for d in dah_auto_window(datetime.fromtimestamp(now)))
         if now < ws < nxt:
@@ -335,5 +368,6 @@ if __name__ == "__main__":
     if sys.stdout is None:  # pythonw: no console
         sys.stdout = sys.stderr = open(ROOT / "server.log", "a", encoding="utf-8", buffering=1)
     threading.Thread(target=collector, daemon=True).start()
-    print(time.strftime("%Y-%m-%d %H:%M:%S %Z"), f"Meter Minder: http://{HOST}:{PORT}  (poll every {POLL_SECONDS}s)", flush=True)
+    print(time.strftime("%Y-%m-%d %H:%M:%S %Z"), f"Meter Minder: http://{HOST}:{PORT}  "
+          f"(Tuya via {TUYA_SOURCE} every {TUYA_INTERVAL}s, Deye every {POLL_SECONDS}s)", flush=True)
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

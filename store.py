@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS energy_log (
 -- Up to which time (seconds) report logs were already imported per device.
 CREATE TABLE IF NOT EXISTS log_cursor (device_id TEXT PRIMARY KEY, ts INTEGER NOT NULL);
 
+-- Last Home Assistant add_ele running total seen per relay (TUYA_SOURCE=ha); the total
+-- restarts from 0 when HA restarts, so increments are derived from consecutive values.
+CREATE TABLE IF NOT EXISTS ha_energy (device_id TEXT PRIMARY KEY, total REAL NOT NULL, ts INTEGER NOT NULL);
+
 -- DAH: known counter reading at a moment; later readings = value + kWh since ts.
 -- Anchoring on one fixed point avoids drift from monthly rounding.
 CREATE TABLE IF NOT EXISTS dah_anchor (
@@ -190,6 +194,34 @@ class Store:
     def execute_script(self, sql):
         with self.lock:
             self.con.executescript(sql)
+
+    def is_log_device(self, device_id):
+        return device_id in self._log_devices
+
+    def add_ha_energy(self, device_id, total, ts, count_first=True):
+        """Book the energy since the previous HA running total as an energy_log increment.
+
+        A lower total than last time means HA restarted (its total starts from 0), so the whole
+        new total is the increment. The first total ever seen is counted only if count_first
+        (i.e. no other source covered the time since HA started). Also moves the device's log
+        cursor, marking it as log-based (no power integration) and keeping a later switch back
+        to Tuya Cloud logs from re-importing the same period.
+        """
+        with self.lock:
+            r = self.con.execute("SELECT total FROM ha_energy WHERE device_id = ?", (device_id,)).fetchone()
+            if r is None:
+                inc = total if count_first else 0.0
+            else:
+                inc = total - r["total"] if total >= r["total"] - 1e-9 else total
+            with self.con:
+                self.con.execute("INSERT OR REPLACE INTO ha_energy VALUES (?,?,?)", (device_id, total, ts))
+                if inc > 1e-9:
+                    self.con.execute(
+                        "INSERT INTO energy_log VALUES (?,?,?) ON CONFLICT(device_id, ts) "
+                        "DO UPDATE SET kwh = kwh + excluded.kwh", (device_id, ts, inc))
+                self.con.execute("INSERT OR REPLACE INTO log_cursor VALUES (?,?)", (device_id, ts))
+            self._log_devices.add(device_id)
+            return max(inc, 0.0)
 
     def query(self, sql, args=()):
         with self.lock:

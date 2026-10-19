@@ -9,8 +9,13 @@ services:
     env_file: ../.env.prod
     environment:
       AUTH_COOKIE_SECURE: "1"
+      HA_URL: http://homeassistant_homeassistant_1:8123   # via the shared ha-link network
     ports:
       - "127.0.0.1:8090:8765"   # only Caddy faces the internet
     volumes:
       - ../data:/data:Z,U
+    networks: [default, ha-link]
     restart: always
+networks:
+  ha-link:   # shared with Home Assistant; created by infra/homeassistant/deploy.sh
+    external: true

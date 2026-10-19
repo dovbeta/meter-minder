@@ -32,6 +32,7 @@ if ! flock -n 9; then
   flock -w 1800 9 || { echo "Gave up waiting for the other deploy" >&2; exit 1; }
 fi
 cd "$DIR"
+podman network exists ha-link || podman network create ha-link >/dev/null
 podman pull -q ghcr.io/home-assistant/home-assistant:stable >/dev/null
 podman-compose -f podman-compose.yml down >/dev/null 2>&1 || true
 for i in 1 2 3; do podman-compose -f podman-compose.yml up -d >/dev/null 2>&1 && break; sleep 3; done
