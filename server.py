@@ -28,7 +28,10 @@ PORT = int(os.getenv("PORT", "8765"))
 COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "0") == "1"
 COOKIE = "mm_session"
 PUBLIC_PATHS = {"/health", "/login", "/login.html", "/app.css", "/favicon.svg", "/api/login"}
-POLL_SECONDS = int(os.getenv("POLL_SECONDS", "600"))  # ~6 status calls + 1 log call per relay
+POLL_SECONDS = int(os.getenv("POLL_SECONDS", "600"))  # ~8 Tuya calls per poll
+# Relay add_ele logs cost one Tuya call per relay (~32), so they are synced less often than the
+# status poll; Tuya keeps them ~7 days, so nothing is lost — "today" for relays just lags a bit.
+RELAY_LOG_SYNC_SECONDS = int(os.getenv("RELAY_LOG_SYNC_SECONDS", "3600"))
 LOG_MAX_BACK_S = 7 * 86400  # Tuya keeps report logs ~7 days
 # Automatic DAH submission on the last day of the month, at the first poll after this time.
 DAH_AUTO_SUBMIT = os.getenv("DAH_AUTO_SUBMIT", "1") == "1"
@@ -46,6 +49,7 @@ DEYE_HISTORY_TTL = 3600
 
 def collector():
     cloud = None
+    last_log_sync = 0.0
     while True:
         started = time.time()
         try:
@@ -54,7 +58,12 @@ def collector():
             data = fetch_meters(cloud)
             store.save(data)
             _state.update(data=data, error=None)
-            sync_relay_logs(cloud, data)
+            # always fresh right before the DAH auto-submission, which uses relay energy
+            win_start, win_end = dah_auto_window()
+            if (started - last_log_sync >= RELAY_LOG_SYNC_SECONDS - 60
+                    or win_start <= datetime.now() < win_end):
+                sync_relay_logs(cloud, data)
+                last_log_sync = started
             auto_submit_dah()
         except Exception as e:  # keep polling; show the error on the page
             traceback.print_exc()
@@ -70,7 +79,7 @@ def sync_relay_logs(cloud, data):
     for m in data["meters"]:
         if not m.get("energy_from_logs"):
             continue
-        start = max(store.log_cursor(m["id"]) or now - POLL_SECONDS, now - LOG_MAX_BACK_S)
+        start = max(store.log_cursor(m["id"]) or now - RELAY_LOG_SYNC_SECONDS, now - LOG_MAX_BACK_S)
         try:
             logs = report_logs(cloud, m["id"], LOG_CODE, start * 1000 + 1, now * 1000)
         except Exception as e:  # cursor stays put; next poll retries the same window
