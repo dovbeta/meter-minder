@@ -1,16 +1,9 @@
 # Seed config; HA adds its own files next to it on first start.
+# No http: block — since HA 2026.10 the HTTP settings live in .storage/http and are managed in
+# the UI (Settings → System → Network). For ha.dovbeta.com behind Caddy set there:
+#   use X-Forwarded-For: on; trusted proxies: 10.89.0.0/16, 10.88.0.0/16, 127.0.0.1
+# then restart and confirm the new settings within 5 minutes (otherwise HA reverts them).
 default_config:
-
-http:
-  # Behind Caddy on the same host; podman's port forwarding may present the gateway address.
-  use_x_forwarded_for: true
-  trusted_proxies:
-    - 127.0.0.1
-    - ::1
-    - 10.88.0.0/16
-    - 10.89.0.0/16
-  ip_ban_enabled: true
-  login_attempts_threshold: 10
 
 recorder:
   purge_keep_days: 14   # meter-minder keeps the long-term history; HA only needs a short buffer
