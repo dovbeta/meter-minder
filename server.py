@@ -29,8 +29,8 @@ COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "0") == "1"
 COOKIE = "mm_session"
 PUBLIC_PATHS = {"/health", "/login", "/login.html", "/app.css", "/favicon.svg", "/api/login"}
 # Tuya IoT Core quota is limited: ~8 calls per poll + ~32 per relay-log sync. Defaults give
-# ~640 calls/day (48 polls + 8 log syncs).
-POLL_SECONDS = int(os.getenv("POLL_SECONDS", "1800"))
+# ~450 calls/day (24 polls + 8 log syncs).
+POLL_SECONDS = int(os.getenv("POLL_SECONDS", "3600"))
 # Relay add_ele logs cost one Tuya call per relay, so they are synced less often than the
 # status poll; Tuya keeps them ~7 days, so nothing is lost — "today" for relays just lags.
 RELAY_LOG_SYNC_SECONDS = int(os.getenv("RELAY_LOG_SYNC_SECONDS", "10800"))
