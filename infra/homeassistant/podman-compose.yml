@@ -1,0 +1,15 @@
+# Home Assistant on the Netcup host: the official Tuya (Smart Life) integration, used by
+# meter-minder as a quota-free source of Tuya device states. Lives in /opt/homeassistant.
+#   /opt/homeassistant/podman-compose.yml   this file
+#   /opt/homeassistant/config               HA config + DB (persistent, back it up)
+name: homeassistant
+services:
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    environment:
+      TZ: Europe/Kyiv
+    volumes:
+      - ./config:/config:Z
+    ports:
+      - "127.0.0.1:8123:8123"   # reached only via Caddy (ha.dovbeta.com) or an SSH tunnel
+    restart: always

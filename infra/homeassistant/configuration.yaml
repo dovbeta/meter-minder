@@ -1,0 +1,16 @@
+# Seed config; HA adds its own files next to it on first start.
+default_config:
+
+http:
+  # Behind Caddy on the same host; podman's port forwarding may present the gateway address.
+  use_x_forwarded_for: true
+  trusted_proxies:
+    - 127.0.0.1
+    - ::1
+    - 10.88.0.0/16
+    - 10.89.0.0/16
+  ip_ban_enabled: true
+  login_attempts_threshold: 10
+
+recorder:
+  purge_keep_days: 14   # meter-minder keeps the long-term history; HA only needs a short buffer
