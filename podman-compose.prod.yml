@@ -13,4 +13,4 @@ services:
       - "127.0.0.1:8090:8765"   # only Caddy faces the internet
     volumes:
       - ../data:/data:Z,U
-    restart: unless-stopped
+    restart: always
