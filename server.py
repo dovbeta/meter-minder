@@ -28,10 +28,13 @@ PORT = int(os.getenv("PORT", "8765"))
 COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "0") == "1"
 COOKIE = "mm_session"
 PUBLIC_PATHS = {"/health", "/login", "/login.html", "/app.css", "/favicon.svg", "/api/login"}
-POLL_SECONDS = int(os.getenv("POLL_SECONDS", "600"))  # ~8 Tuya calls per poll
-# Relay add_ele logs cost one Tuya call per relay (~32), so they are synced less often than the
-# status poll; Tuya keeps them ~7 days, so nothing is lost — "today" for relays just lags a bit.
-RELAY_LOG_SYNC_SECONDS = int(os.getenv("RELAY_LOG_SYNC_SECONDS", "3600"))
+# Tuya IoT Core quota is limited: ~8 calls per poll + ~32 per relay-log sync. Defaults give
+# ~640 calls/day (48 polls + 8 log syncs).
+POLL_SECONDS = int(os.getenv("POLL_SECONDS", "1800"))
+# Relay add_ele logs cost one Tuya call per relay, so they are synced less often than the
+# status poll; Tuya keeps them ~7 days, so nothing is lost — "today" for relays just lags.
+RELAY_LOG_SYNC_SECONDS = int(os.getenv("RELAY_LOG_SYNC_SECONDS", "10800"))
+DAH_RETRY_SECONDS = 300  # poll interval inside the DAH auto-submission window
 LOG_MAX_BACK_S = 7 * 86400  # Tuya keeps report logs ~7 days
 # Automatic DAH submission on the last day of the month, at the first poll after this time.
 DAH_AUTO_SUBMIT = os.getenv("DAH_AUTO_SUBMIT", "1") == "1"
@@ -69,7 +72,21 @@ def collector():
             traceback.print_exc()
             _state["error"] = str(e)
         poll_inverters()
-        time.sleep(max(5, POLL_SECONDS - (time.time() - started)))
+        time.sleep(next_sleep(started))
+
+
+def next_sleep(started, now=None):
+    """Seconds until the next poll: every POLL_SECONDS, but the 20-minute DAH auto-submission
+    window must not fall between two polls — wake at its start and poll often inside it."""
+    now = now or time.time()
+    nxt = started + POLL_SECONDS
+    if DAH_AUTO_SUBMIT:
+        ws, we = (d.timestamp() for d in dah_auto_window(datetime.fromtimestamp(now)))
+        if now < ws < nxt:
+            nxt = ws + 5
+        elif ws <= now < we:
+            nxt = min(nxt, now + DAH_RETRY_SECONDS)
+    return max(5, nxt - now)
 
 
 def sync_relay_logs(cloud, data):
