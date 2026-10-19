@@ -14,8 +14,12 @@ services:
       - "127.0.0.1:8090:8765"   # only Caddy faces the internet
     volumes:
       - ../data:/data:Z,U
-    networks: [default, ha-link]
+    networks:
+      - default
+      - ha-link
     restart: always
 networks:
+  default: {}
   ha-link:   # shared with Home Assistant; created by infra/homeassistant/deploy.sh
     external: true
+    name: ha-link   # podman-compose 1.3 ignores an external network without an explicit name

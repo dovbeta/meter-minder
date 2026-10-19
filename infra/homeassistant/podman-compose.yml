@@ -12,8 +12,12 @@ services:
       - ./config:/config:Z
     ports:
       - "127.0.0.1:8123:8123"   # reached only via Caddy (ha.dovbeta.com) or an SSH tunnel
-    networks: [default, ha-link]
+    networks:
+      - default
+      - ha-link
     restart: always
 networks:
+  default: {}
   ha-link:   # meter-minder reaches HA here as http://homeassistant_homeassistant_1:8123
     external: true
+    name: ha-link   # podman-compose 1.3 ignores an external network without an explicit name
