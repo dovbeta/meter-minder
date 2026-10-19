@@ -44,6 +44,14 @@ echo "--- building and restarting"
 "${SSH[@]}" bash -s -- "$DIR" "$COMMIT" <<'REMOTE'
 set -euo pipefail
 DIR=$1 COMMIT=$2
+# One deploy on the whole server, of this or any other project, manual or from CI: two
+# image builds at once do not fit in memory and the OOM killer takes one of them. Every
+# deploy on the host takes this same lock
+exec 9>/run/lock/dovbeta-deploy.lock
+if ! flock -n 9; then
+  echo ">>> Another deploy is running on the server, waiting up to 30 min..."
+  flock -w 1800 9 || { echo "Gave up waiting for the other deploy" >&2; exit 1; }
+fi
 cd "$DIR/src.new"
 podman build --network=host --format docker -q -t localhost/meter-minder:latest . >/dev/null
 
