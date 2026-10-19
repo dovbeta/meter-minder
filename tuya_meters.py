@@ -190,9 +190,15 @@ def log_increments(logs, code, scale):
 
 def fetch_meters(cloud, specs_cache={}):
     """One snapshot of all linked devices: ~2 batch calls per 20 devices."""
-    devices = cloud.getdevices(verbose=False)
-    if not isinstance(devices, list):
-        raise RuntimeError(f"getdevices failed: {devices}")
+    # verbose=False hides API errors (e.g. "IoT Core trial quota is exhausted") behind an empty
+    # list, which silently stopped polling on 2026-10-18 — always check the raw response.
+    raw = cloud.getdevices(verbose=True)
+    if not isinstance(raw, dict) or not raw.get("success"):
+        err = raw if not isinstance(raw, dict) else f"{raw.get('code')} {raw.get('msg')}"
+        raise RuntimeError(f"Tuya: {err}")
+    devices = cloud.filter_devices(raw.get("result") or [])
+    if not devices:
+        raise RuntimeError("Tuya: no devices linked to the cloud project")
     ids = [d["id"] for d in devices]
     if set(ids) - specs_cache.keys():
         specs_cache.update(load_specs(cloud, ids))
