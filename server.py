@@ -100,9 +100,13 @@ def poll_ha():
     ts = data["fetched_at"]
     for m in data["meters"]:
         total = m.get("ha_energy_total")
-        # counters use their own cumulative value; relays that never reported add_ele logs
-        # (e.g. Brody XATA, K200 Emeter) keep power integration as before
-        if total is None or m["energy_kwh"] is not None or not store.is_log_device(m["id"]):
+        # counters use their own cumulative value. Relays count energy from HA's add_ele total
+        # once they are log-based, and so do relays that are new (no energy stored yet), which
+        # makes a newly added relay work with no manual step. Relays that were already
+        # power-integrated and never reported add_ele (Brody XATA, K200 Emeter) stay as they are.
+        if total is None or m["energy_kwh"] is not None:
+            continue
+        if not store.is_log_device(m["id"]) and store.has_energy_history(m["id"]):
             continue
         last = store.log_cursor(m["id"]) or 0
         store.add_ha_energy(m["id"], total, ts, count_first=ts - last > HA_FIRST_COUNT_AFTER_S)

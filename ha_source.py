@@ -108,6 +108,9 @@ def fetch_meters(known):
         ents = {code: states.get(eid) for code, eid in dev["entities"].items()}
         g = lambda *codes, scale=None: next((v for c in codes if (v := _num(ents.get(c), scale)) is not None), None)
         row = known.get(tuya_id, {})
+        # a device added after the last Tuya Cloud snapshot has no stored category: an add_ele
+        # entity is what marks the metering relays ("dlq")
+        category = row.get("category") or ("dlq" if "add_ele" in dev["entities"] else None)
         raw = {code: {"value": s["state"], "unit": s["attributes"].get("unit_of_measurement", "")}
                for code, s in ents.items() if s}
         phases = {}
@@ -121,8 +124,8 @@ def fetch_meters(known):
         switch_state = next((s["state"] for c in ("switch", "switch_1") if (s := ents.get(c))), None)
         online = any(s and s["state"] != "unavailable" for s in ents.values())
         m = {
-            "id": tuya_id, "name": dev["name"], "category": row.get("category"),
-            "type": TYPE_LABELS.get(row.get("category"), row.get("type") or row.get("category")),
+            "id": tuya_id, "name": (dev["name"] or "").strip(), "category": category,
+            "type": TYPE_LABELS.get(category, row.get("type") or category),
             "product": row.get("product"), "model": row.get("model") or dev["model"],
             "online": online, "ip": None, "update_time": None,
             "power_w": g("cur_power", "power_total", scale=_POWER),

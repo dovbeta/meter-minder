@@ -122,7 +122,8 @@ class Store:
                     "category=excluded.category, type=excluded.type, product=excluded.product, "
                     "model=excluded.model, last_seen=excluded.last_seen",
                     (m["id"], m["name"], m["category"], m["type"], m["product"], m["model"], ts, ts))
-                if m["power_w"] is None and m["energy_kwh"] is None and m["temperature_c"] is None:
+                if (m["power_w"] is None and m["energy_kwh"] is None and m["temperature_c"] is None
+                        and m.get("ha_energy_total") is None):
                     continue  # not a measuring device
                 inc, src = _increment(self._last.get(m["id"]), m, ts, self.max_gap_s, m["id"] in self._log_devices)
                 self.con.execute(
@@ -197,6 +198,14 @@ class Store:
 
     def is_log_device(self, device_id):
         return device_id in self._log_devices
+
+    def has_energy_history(self, device_id):
+        """Any energy ever booked for the device (power integration, meter delta or logs)."""
+        with self.lock:
+            return self.con.execute(
+                "SELECT 1 FROM readings WHERE device_id = ? AND energy_inc_kwh IS NOT NULL LIMIT 1",
+                (device_id,)).fetchone() is not None or self.con.execute(
+                "SELECT 1 FROM energy_log WHERE device_id = ? LIMIT 1", (device_id,)).fetchone() is not None
 
     def add_ha_energy(self, device_id, total, ts, count_first=True):
         """Book the energy since the previous HA running total as an energy_log increment.
