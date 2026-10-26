@@ -63,6 +63,16 @@ CREATE TABLE IF NOT EXISTS inverter_readings (
     PRIMARY KEY (sn, ts)
 ) WITHOUT ROWID;
 
+-- Lighting (lighting.py): last known switch state of each relay (relays behind the contactor are
+-- offline while the lights are off), and an audit log of every action taken from the portal.
+CREATE TABLE IF NOT EXISTS lighting_state (
+    node TEXT PRIMARY KEY, on_ INTEGER, seen_ts INTEGER, changed_ts INTEGER
+);
+CREATE TABLE IF NOT EXISTS lighting_meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS lighting_log (
+    ts INTEGER NOT NULL, actor TEXT, action TEXT, detail TEXT, ok INTEGER
+);
+
 -- All energy increments in one place: our polling + backfilled history.
 CREATE TEMP VIEW IF NOT EXISTS energy AS
     SELECT device_id, ts, energy_inc_kwh AS kwh, inc_source AS source
@@ -231,6 +241,46 @@ class Store:
                 self.con.execute("INSERT OR REPLACE INTO log_cursor VALUES (?,?)", (device_id, ts))
             self._log_devices.add(device_id)
             return max(inc, 0.0)
+
+    def lighting_remember(self, node, on, ts):
+        """Remember the switch state seen while the relay was online; track when it last changed."""
+        with self.lock, self.con:
+            r = self.con.execute("SELECT on_, changed_ts FROM lighting_state WHERE node = ?", (node,)).fetchone()
+            changed = ts if r is None or r["on_"] != int(on) else r["changed_ts"]
+            self.con.execute("INSERT OR REPLACE INTO lighting_state VALUES (?,?,?,?)", (node, int(on), ts, changed))
+
+    def lighting_known(self, node):
+        """(last known on/off or None, when it was seen, when it last changed)"""
+        with self.lock:
+            r = self.con.execute("SELECT on_, seen_ts, changed_ts FROM lighting_state WHERE node = ?", (node,)).fetchone()
+        return (None, None, None) if r is None else (bool(r["on_"]), r["seen_ts"], r["changed_ts"])
+
+    def lighting_on_minutes(self, device_id, sample_s, since=None):
+        """Minutes the relay was seen online and on today (samples x polling interval)."""
+        with self.lock:
+            n = self.con.execute(
+                "SELECT COUNT(*) FROM readings WHERE device_id = ? AND ts > ? AND online = 1 AND switch = 1",
+                (device_id, since if since is not None else day_start())).fetchone()[0]
+        return round(n * sample_s / 60)
+
+    def lighting_meta_get(self, key, default=None):
+        with self.lock:
+            r = self.con.execute("SELECT value FROM lighting_meta WHERE key = ?", (key,)).fetchone()
+        return json.loads(r["value"]) if r else default
+
+    def lighting_meta_set(self, key, value):
+        with self.lock, self.con:
+            self.con.execute("INSERT OR REPLACE INTO lighting_meta VALUES (?,?)", (key, json.dumps(value)))
+
+    def log_lighting(self, actor, action, detail, ok):
+        with self.lock, self.con:
+            self.con.execute("INSERT INTO lighting_log VALUES (?,?,?,?,?)",
+                             (int(time.time()), actor, action, detail, int(bool(ok))))
+
+    def lighting_log(self, limit=8):
+        with self.lock:
+            return [dict(r) for r in self.con.execute(
+                "SELECT ts, actor, action, detail, ok FROM lighting_log ORDER BY ts DESC, rowid DESC LIMIT ?", (limit,))]
 
     def query(self, sql, args=()):
         with self.lock:

@@ -6,12 +6,14 @@ tuya_meters.fetch_meters, so storage, pages and DAH work unchanged.
 - Device and entity registries come over the HA WebSocket API (cached), current values from
   REST /api/states. Both work with a non-admin HA user's long-lived token.
 - HA's Tuya integration accumulates add_ele reports (deltas) into a "total energy" sensor,
-  but that running total starts from 0 again whenever HA restarts; energy_increment() turns
+  but that running total starts from 0 again whenever HA restarts; Store.add_ha_energy() turns
   successive totals into kWh increments and treats a drop as such a restart.
+- entity_state() / call_service() read and switch single entities (used by lighting.py).
 """
 import json
 import os
 import time
+import urllib.error
 import urllib.request
 
 from websocket import create_connection
@@ -62,6 +64,42 @@ def _states():
     req = urllib.request.Request(HA_URL + "/api/states", headers={"Authorization": f"Bearer {_token()}"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return {s["entity_id"]: s for s in json.load(r)}
+
+
+def states():
+    """Усі стани Home Assistant одним запитом: {entity_id: state dict}."""
+    return _states()
+
+
+def entity_state(entity_id):
+    """Current state dict of one entity, or None if Home Assistant does not know it."""
+    req = urllib.request.Request(f"{HA_URL}/api/states/{entity_id}", headers={"Authorization": f"Bearer {_token()}"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise RuntimeError(f"Home Assistant /api/states/{entity_id}: HTTP {e.code}")
+
+
+def call_service(domain, service, entity_id):
+    """POST /api/services/<domain>/<service> for one entity. Real-world side effect: callers
+    must whitelist what they pass here (lighting.py only ever switches its own relays)."""
+    req = urllib.request.Request(
+        f"{HA_URL}/api/services/{domain}/{service}", data=json.dumps({"entity_id": entity_id}).encode(),
+        headers={"Authorization": f"Bearer {_token()}", "Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Home Assistant {domain}.{service}: HTTP {e.code} {e.read()[:160].decode('utf-8', 'replace')}")
+
+
+def device_entities(tuya_id):
+    """{dpcode: entity_id} of one Tuya device from the (cached) registry; {} if unknown."""
+    dev = _load_registry().get(tuya_id)
+    return dict(dev["entities"]) if dev else {}
 
 
 def _load_registry():

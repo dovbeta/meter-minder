@@ -20,6 +20,7 @@ import dah
 from auth import Auth
 import deye
 import ha_source
+import lighting
 from store import Store, day_start, month_start
 from tuya_meters import LOG_CODE, fetch_meters, log_increments, make_cloud, report_logs
 
@@ -51,9 +52,19 @@ DAH_AUTO_AFTER = os.getenv("DAH_AUTO_AFTER", "23:40")
 ROOT = Path(__file__).parent
 WEB = ROOT / "web"
 PAGES = {"inverters", "komory", "pidvaly"}
+# Керування освітленням паркінгу (lighting.py) для порталу паркінга: сервісний ключ (Bearer) діє ЛИШЕ на
+# /api/lighting/*; без ключа (або коротшого за 24 символи) цей доступ вимкнений, лишається сесія адміністратора.
+LIGHTING_API_KEY = os.getenv("LIGHTING_API_KEY", "")
+LIGHTING_WATCH_SECONDS = int(os.getenv("LIGHTING_WATCH_SECONDS", "20"))
 
 store = Store(max_gap_s=int(TUYA_INTERVAL * 1.5))
 auth = Auth(store)
+lights = None
+if TUYA_SOURCE == "ha" and os.getenv("HA_TOKEN"):
+    try:
+        lights = lighting.Lighting(store, sample_s=TUYA_INTERVAL)
+    except Exception:  # noqa: BLE001 — без освітлення решта сервера працює
+        traceback.print_exc()
 _state = {"data": None, "error": None, "inverters": None, "deye_error": None}
 _deye_hist = {"at": 0, "data": {}}
 DEYE_HISTORY_TTL = 3600
@@ -87,6 +98,16 @@ def collector():
             poll_inverters()
             last_deye = started
         time.sleep(next_sleep(started))
+
+
+def lighting_watcher():
+    """Періодично читає стан реле освітлення: ловить ручні зміни й тримає «останній відомий стан» актуальним."""
+    while True:
+        try:
+            lights.watch_tick()
+        except Exception as e:  # noqa: BLE001
+            print(time.strftime("%Y-%m-%d %H:%M:%S"), f"lighting watch: {e}", flush=True)
+        time.sleep(LIGHTING_WATCH_SECONDS)
 
 
 def poll_ha():
@@ -286,6 +307,40 @@ class Handler(SimpleHTTPRequestHandler):
     def _client(self):
         return self.headers.get("X-Forwarded-For", self.client_address[0]).split(",")[0].strip()
 
+    def _service_user(self, path):
+        """Портал паркінга: сервісний ключ, чинний лише для /api/lighting/*."""
+        if not path.startswith("/api/lighting/"):
+            return None
+        actor = lighting.service_actor(self.headers.get("Authorization"), self.headers.get("X-Actor"), LIGHTING_API_KEY)
+        return {"login": actor, "role": "lighting"} if actor else None
+
+    def _lighting(self, method, path, q, body, user):
+        """(відповідь, код) для /api/lighting/*. Перегляд — будь-який вхід; керування — лише admin і сервісний ключ."""
+        if lights is None:
+            return {"enabled": False, "error": "Керування освітленням не налаштоване на сервері"}, 200 if path == "/api/lighting/state" else 503
+        control = user["role"] in ("admin", "lighting")
+        try:
+            if method == "GET" and path == "/api/lighting/state":
+                return lights.state(), 200
+            if method == "GET" and path == "/api/lighting/log":
+                return store.lighting_log(min(int(q.get("limit", ["20"])[0]), 100)), 200
+            if method == "POST" and path.split("/")[-1] in ("switch", "scene", "restore"):
+                if not control:
+                    return {"error": "Керувати освітленням може лише адміністратор"}, 403
+                actor, what = user["login"], path.split("/")[-1]
+                print(time.strftime("%Y-%m-%d %H:%M:%S"), f"lighting {what} by {actor}: {body}", flush=True)
+                if what == "switch":
+                    return {"job": lights.switch(body.get("node"), body.get("on"), actor)}, 202
+                if what == "scene":
+                    return {"job": lights.apply_scene(body.get("scene"), actor)}, 202
+                return {"job": lights.restore(actor)}, 202
+        except lighting.LightingError as e:
+            return {"error": str(e)}, e.code
+        except Exception as e:  # noqa: BLE001 — HA недоступний тощо
+            traceback.print_exc()
+            return {"error": f"Home Assistant: {e}"}, 502
+        return {"error": "not found"}, 404
+
     def do_POST(self):
         # JSON-only: browsers can't send it cross-site without a CORS preflight we never allow.
         if self.headers.get("Content-Type") != "application/json":
@@ -301,9 +356,12 @@ class Handler(SimpleHTTPRequestHandler):
                 time.sleep(1)  # slows down password guessing
                 return self._json({"error": "Невірний логін або пароль"}, 401)
             return self._json({"ok": True}, cookie=self._cookie(token, auth_session_age()))
-        user = auth.user(self._token())
+        user = auth.user(self._token()) or self._service_user(self.path)
         if not user:
             return self._json({"error": "Потрібен вхід"}, 401)
+        if self.path.startswith("/api/lighting/"):
+            obj, code = self._lighting("POST", self.path, {}, body if isinstance(body, dict) else {}, user)
+            return self._json(obj, code)
         if self.path == "/api/logout":
             auth.logout(self._token())
             return self._json({"ok": True}, cookie=self._cookie("", 0))
@@ -322,8 +380,9 @@ class Handler(SimpleHTTPRequestHandler):
         q = parse_qs(url.query)
         if url.path == "/health":
             return self._json({"ok": True, "tuya": _state["data"] is not None and not _state["error"],
-                               "deye": _state["inverters"] is not None and not _state["deye_error"]})
-        user = None if url.path in PUBLIC_PATHS else auth.user(self._token())
+                               "deye": _state["inverters"] is not None and not _state["deye_error"],
+                               "lighting": lights is not None})
+        user = None if url.path in PUBLIC_PATHS else (auth.user(self._token()) or self._service_user(url.path))
         if url.path not in PUBLIC_PATHS and not user:
             if url.path.startswith("/api/"):
                 return self._json({"error": "Потрібен вхід"}, 401)
@@ -334,6 +393,9 @@ class Handler(SimpleHTTPRequestHandler):
         if url.path == "/login":
             self.path = "/login.html"
         try:
+            if url.path.startswith("/api/lighting/"):
+                obj, code = self._lighting("GET", url.path, q, {}, user)
+                return self._json(obj, code)
             if url.path == "/api/me":
                 return self._json(user)
             if url.path == "/api/meters":
@@ -372,6 +434,8 @@ if __name__ == "__main__":
     if sys.stdout is None:  # pythonw: no console
         sys.stdout = sys.stderr = open(ROOT / "server.log", "a", encoding="utf-8", buffering=1)
     threading.Thread(target=collector, daemon=True).start()
+    if lights:
+        threading.Thread(target=lighting_watcher, daemon=True).start()
     print(time.strftime("%Y-%m-%d %H:%M:%S %Z"), f"Meter Minder: http://{HOST}:{PORT}  "
           f"(Tuya via {TUYA_SOURCE} every {TUYA_INTERVAL}s, Deye every {POLL_SECONDS}s)", flush=True)
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

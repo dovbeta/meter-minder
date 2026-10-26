@@ -1,0 +1,27 @@
+{
+  "_comment": "Освітлення паркінгу. Схема живлення: [Реле проїздів ∥ датчик руху] → контактор → {Чергове освітлення, Проїзди → окремі проїзди}. Усі реле після контактора (standby, main, passage) втрачають живлення, коли контактор вимкнений, тому керувати ними можна лише поки він увімкнений: тримаємо його «Реле проїздів» (hold).",
+  "nodes": {
+    "hold":    {"tuya_id": "bf7feaabd080888bacai5c", "label": "Реле проїздів",       "role": "hold",
+                "note": "Керуюче реле, паралельне датчику руху: вмикає контактор. Вимірюється лише котушка."},
+    "standby": {"tuya_id": "bf0449b487074acf35lgfr", "label": "Чергове освітлення",  "role": "standby"},
+    "main":    {"tuya_id": "bf03caaf88569d56f1ihue", "label": "Проїзди",             "role": "main",
+                "note": "Головне реле всіх проїздів: без нього жоден проїзд не світить."},
+    "left":    {"tuya_id": "bf53a5a86dfb6474248ddw", "label": "Лівий проїзд",        "role": "passage"},
+    "center":  {"tuya_id": "bfe0a022b38fd78fc1gt5z", "label": "Центральний проїзд",  "role": "passage"},
+    "right":   {"tuya_id": "bf348d6fea3c8d2143lyeb", "label": "Правий проїзд",       "role": "passage"},
+    "front":   {"tuya_id": "bf72dc3948f929415aaxp5", "label": "Передній проїзд",     "role": "passage"}
+  },
+  "ignored": {"bfc66ba90f577d8033unl9": "Задній проїзд — не потрібен, не керуємо"},
+  "scenes": [
+    {"id": "normal", "label": "Нормальна", "hold": false,
+     "desc": "Горить лише чергове освітлення, і тільки коли спрацює датчик руху. Проїзди вимкнені.",
+     "set": {"standby": true, "main": false, "left": false, "center": false, "right": false, "front": false}},
+    {"id": "alarm", "label": "Тривога", "hold": true,
+     "desc": "Передній проїзд горить постійно (разом із черговим), решта проїздів вимкнена.",
+     "set": {"standby": true, "main": true, "front": true, "left": false, "center": false, "right": false}},
+    {"id": "all", "label": "Усі проїзди", "hold": true,
+     "desc": "Горять усі проїзди й чергове освітлення, поки не вимкнете.",
+     "set": {"standby": true, "main": true, "front": true, "left": true, "center": true, "right": true}}
+  ],
+  "timing": {"online_wait_s": 90, "confirm_wait_s": 12, "poll_s": 2}
+}
