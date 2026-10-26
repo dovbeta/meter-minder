@@ -220,3 +220,9 @@ def test_restore_puts_back_the_expected_state(env):
     assert wait(l)["state"] == "done"
     assert ha.sw["front"] is True and ha.sw["left"] is False and ha.sw["hold"] is True
     assert l.state()["drift"] == []
+
+
+def test_dockerfile_ships_the_lighting_config():
+    # lighting.json забули скопіювати в образ → на проді освітлення мовчки не вмикалось
+    docker = open(lighting.Path(lighting.__file__).parent / "Dockerfile", encoding="utf-8").read()
+    assert "lighting.json" in docker
