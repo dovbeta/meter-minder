@@ -86,7 +86,8 @@ def test_normal_scene_energizes_then_releases(env):
     assert ha.calls[0] == ("turn_on", "hold")                # спершу живлення на контактор
     assert ha.calls[-1] == ("turn_off", "hold")              # наприкінці — лише датчик руху
     assert ha.sw["standby"] is True
-    assert not any(ha.sw[n] for n in ("main", "left", "center", "right", "front", "hold"))
+    assert not any(ha.sw[n] for n in ("left", "center", "right", "front", "hold"))
+    assert ha.sw["main"] is True                             # «Проїзди» лишаються ввімкненими завжди
     assert l.read_state(max_age=0)["scene"] == "normal"
     assert l.store.lighting_log(1)[0]["ok"] == 1
 
@@ -109,7 +110,7 @@ def test_switching_last_passage_off_releases_everything(env):
     assert ha.sw["hold"] and ha.sw["main"] and ha.sw["front"]
     l.switch("front", False, "охорона")
     assert wait(l)["state"] == "done"
-    assert not ha.sw["front"] and not ha.sw["main"] and not ha.sw["hold"]
+    assert not ha.sw["front"] and not ha.sw["hold"] and ha.sw["main"]    # живлення відпущено, «Проїзди» лишились
 
 
 def test_switching_one_of_two_passages_keeps_supply(env):
@@ -226,3 +227,30 @@ def test_dockerfile_ships_the_lighting_config():
     # lighting.json забули скопіювати в образ → на проді освітлення мовчки не вмикалось
     docker = open(lighting.Path(lighting.__file__).parent / "Dockerfile", encoding="utf-8").read()
     assert "lighting.json" in docker
+
+
+def test_main_relay_is_never_switched_off(env):
+    cfg, ha, l = env
+    with pytest.raises(lighting.LightingError) as e:
+        l.switch("main", False, "a")
+    assert e.value.code == 400
+    # жоден шлях — сцени, вимкнення проїздів, відновлення — не шле «вимкнути» на «Проїзди»
+    for scene in ("all", "alarm", "normal", "all"):
+        l.apply_scene(scene, "a"); wait(l)
+    l.switch("front", True, "a"); wait(l)
+    l.switch("front", False, "a"); wait(l)
+    ha.tick(60); ha.sw["left"] = False                         # хтось вимкнув лівий проїзд: розбіжність зі сценою
+    l.restore("a"); wait(l)
+    assert ha.sw["left"] is True
+    assert ("turn_off", "main") not in ha.calls and ha.sw["main"] is True
+    l.switch("main", True, "a"); wait(l)                      # ввімкнути можна
+
+
+def test_config_rejects_a_scene_that_switches_a_locked_relay_off(tmp_path):
+    import json
+    cfg = json.loads(open(lighting.CONFIG, encoding="utf-8").read())
+    cfg["scenes"][0]["set"]["main"] = False
+    p = tmp_path / "l.json"
+    p.write_text(json.dumps(cfg), encoding="utf-8")
+    with pytest.raises(ValueError):
+        lighting.load_config(p)

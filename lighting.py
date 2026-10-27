@@ -55,10 +55,16 @@ def load_config(path=CONFIG):
     nodes = cfg["nodes"]
     if "hold" not in nodes or nodes["hold"]["role"] != "hold":
         raise ValueError("lighting.json: потрібен вузол hold (реле проїздів)")
+    locked = set(cfg.get("locked_on", []))
+    if not locked <= set(nodes):
+        raise ValueError(f"lighting.json: locked_on посилається на невідомі вузли {locked - set(nodes)}")
     for s in cfg["scenes"]:
         bad = [k for k in s["set"] if k not in nodes or k == "hold"]
         if bad:
             raise ValueError(f"lighting.json: сцена {s['id']} посилається на невідомі вузли {bad}")
+        off = [k for k in locked if s["set"].get(k) is False]
+        if off:
+            raise ValueError(f"lighting.json: сцена {s['id']} вимикає {off}, а їх вимикати не можна (locked_on)")
     return cfg
 
 
@@ -77,6 +83,7 @@ class Lighting:
     def __init__(self, store, ha=ha_source, config=None, sample_s=300, sleep=time.sleep, clock=time.time):
         cfg = config or load_config()
         self.nodes = cfg["nodes"]
+        self.locked_on = set(cfg.get("locked_on", []))   # ці реле ніколи не вимикаємо
         self.scenes = {s["id"]: s for s in cfg["scenes"]}
         self.scene_list = cfg["scenes"]
         self.timing = cfg["timing"]
@@ -113,7 +120,7 @@ class Lighting:
                 self.store.lighting_remember(nid, on, int(now))
             known_on, known_at, changed_at = self.store.lighting_known(nid)
             nodes[nid] = {
-                "id": nid, "label": n["label"], "role": n["role"], "note": n.get("note"),
+                "id": nid, "label": n["label"], "role": n["role"], "note": n.get("note"), "locked_on": nid in self.locked_on,
                 "online": online, "on": on, "known_on": known_on, "known_at": known_at, "changed_at": changed_at,
                 "effective_on": on if online else known_on,
                 "power_w": _float(states.get(ents.get("cur_power")), "power"),
@@ -214,6 +221,8 @@ class Lighting:
         if not isinstance(on, bool):
             raise LightingError("on має бути true або false")
         n = self.nodes[node]
+        if node in self.locked_on and not on:
+            raise LightingError(f"«{n['label']}» не вимикаємо: це реле має лишатись увімкненим", 400)
         label = f"{n['label']}: {'увімкнути' if on else 'вимкнути'}"
         if n["role"] == "hold":
             return self._start(label, actor, {}, on)
@@ -223,7 +232,7 @@ class Lighting:
             st = self.read_state(max_age=0)
             others = [k for k, v in st["nodes"].items() if v["role"] == "passage" and k != node and v["effective_on"]]
             if not others:
-                return self._start(label + " (останній — відпускаю живлення)", actor, {node: False, "main": False}, False)
+                return self._start(label + " (останній — відпускаю живлення)", actor, {node: False}, False)
             return self._start(label, actor, {node: False}, None)
         return self._start(label, actor, {node: on}, None)
 
@@ -235,6 +244,8 @@ class Lighting:
 
     def _start(self, label, actor, desired, hold):
         actor = (actor or "?")[:40]
+        # остання лінія захисту: ніякий шлях (сцена, відновлення, помилка в конфігурації) не вимикає заблоковані реле
+        desired = {k: v for k, v in desired.items() if not (k in self.locked_on and v is False)}
         with self._lock:
             if self.job and self.job["state"] == "running":
                 raise LightingError(f"Зачекайте: ще виконується «{self.job['label']}»", 409)
