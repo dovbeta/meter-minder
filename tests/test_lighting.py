@@ -34,6 +34,8 @@ class FakeHA:
         return on
 
     def _online(self, node):
+        if node != "standby":
+            return True
         if node == "hold":
             return True
         return self._contactor() and self.now - self.since >= self.boot_s
@@ -103,14 +105,15 @@ def test_alarm_keeps_front_and_holds_contactor(env):
     assert st["nodes"]["front"]["lit"] and not st["nodes"]["left"]["lit"]
 
 
-def test_switching_last_passage_off_releases_everything(env):
+def test_passages_are_switched_without_the_contactor(env):
     cfg, ha, l = env
     l.switch("front", True, "охорона")
     assert wait(l)["state"] == "done"
-    assert ha.sw["hold"] and ha.sw["main"] and ha.sw["front"]
+    assert ha.sw["main"] and ha.sw["front"] and not ha.sw["hold"]       # проїзди живляться напряму: hold не чіпаємо
     l.switch("front", False, "охорона")
     assert wait(l)["state"] == "done"
-    assert not ha.sw["front"] and not ha.sw["hold"] and ha.sw["main"]    # живлення відпущено, «Проїзди» лишились
+    assert not ha.sw["front"] and not ha.sw["hold"] and ha.sw["main"]
+    assert ("turn_on", "hold") not in ha.calls
 
 
 def test_switching_one_of_two_passages_keeps_supply(env):
@@ -119,7 +122,7 @@ def test_switching_one_of_two_passages_keeps_supply(env):
     l.switch("left", True, "a"); wait(l)
     l.switch("front", False, "a")
     assert wait(l)["state"] == "done"
-    assert ha.sw["left"] and ha.sw["main"] and ha.sw["hold"] and not ha.sw["front"]
+    assert ha.sw["left"] and ha.sw["main"] and not ha.sw["front"]
 
 
 def test_relays_that_never_boot_fail_and_restore_hold(env):
@@ -169,11 +172,10 @@ def test_motion_alone_lights_only_standby_in_normal_scene(env):
 def test_offline_relay_shows_last_known_state(env):
     cfg, ha, l = env
     l.apply_scene("alarm", "a"); wait(l)
-    l.switch("front", False, "a"); wait(l)
-    l.switch("left", True, "a"); wait(l)
-    ha.sw["hold"] = False; ha.since = None                   # контактор відпустили вручну: реле знову без живлення
-    n = l.read_state(max_age=0)["nodes"]["left"]
+    ha.sw["hold"] = False; ha.since = None                   # контактор відпустили вручну: чергове реле знову без живлення
+    n = l.read_state(max_age=0)["nodes"]["standby"]
     assert n["online"] is False and n["on"] is None and n["known_on"] is True and n["armed"] is True
+    assert l.read_state(max_age=0)["nodes"]["front"]["lit"]  # проїзди від контактора не залежать
 
 
 def test_service_key_check():

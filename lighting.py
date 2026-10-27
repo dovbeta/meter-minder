@@ -129,15 +129,16 @@ class Lighting:
                 "energy_today_kwh": (energy.get(n["tuya_id"]) or (None,))[0],
                 "on_minutes_today": self.store.lighting_on_minutes(n["tuya_id"], self.sample_s),
             }
-        down = [v for k, v in nodes.items() if k != "hold"]
-        any_online = any(v["online"] for v in down)
+        # за контактором лишилось тільки чергове освітлення (роль standby); проїзди й «Проїзди» живляться напряму
+        behind = [v for v in nodes.values() if v["role"] == "standby"]
+        any_online = any(v["online"] for v in behind)
         hold_on = nodes["hold"]["on"]
         contactor = "on" if any_online else ("starting" if hold_on else "off")
         main_ok = nodes["main"]["online"] and nodes["main"]["on"] is True
         for nid, v in nodes.items():
             if v["role"] == "hold":
                 continue
-            powered = contactor == "on" and v["online"]
+            powered = (contactor == "on" if v["role"] == "standby" else True) and v["online"]
             # «горить»: є живлення й реле ввімкнене; проїзд додатково потребує ввімкненого «Проїзди»
             v["lit"] = bool(powered and v["on"] and (main_ok if v["role"] == "passage" else True))
             v["armed"] = bool(v["effective_on"] and not v["lit"])   # ввімкнене, але без живлення (чекає датчика/реле)
@@ -214,8 +215,8 @@ class Lighting:
 
     # ---------- запити на зміну ----------
     def switch(self, node, on, actor):
-        """Увімкнути/вимкнути один вузол. Вмикання проїзду подає живлення й вмикає «Проїзди»;
-        вимкнення останнього проїзду відпускає все, і лишається лише датчик руху."""
+        """Увімкнути/вимкнути один вузол. Проїзди живляться напряму, тож контактор не потрібен;
+        вмикання проїзду додатково вмикає «Проїзди»."""
         if node not in self.nodes:
             raise LightingError(f"невідомий вузол: {node}")
         if not isinstance(on, bool):
@@ -227,13 +228,7 @@ class Lighting:
         if n["role"] == "hold":
             return self._start(label, actor, {}, on)
         if n["role"] == "passage" and on:
-            return self._start(label, actor, {node: True, "main": True}, True)
-        if n["role"] == "passage":
-            st = self.read_state(max_age=0)
-            others = [k for k, v in st["nodes"].items() if v["role"] == "passage" and k != node and v["effective_on"]]
-            if not others:
-                return self._start(label + " (останній — відпускаю живлення)", actor, {node: False}, False)
-            return self._start(label, actor, {node: False}, None)
+            return self._start(label, actor, {node: True, "main": True}, None)
         return self._start(label, actor, {node: on}, None)
 
     def apply_scene(self, scene_id, actor):
